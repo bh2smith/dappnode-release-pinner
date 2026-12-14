@@ -1,5 +1,33 @@
 name: Dappnode Release Pinner
 description: Request an IPFS pin for one published GitHub release of a Dappnode package.
+inputs:
+  release-id:
+    description: The numeric ID of the published release, such as github.event.release.id.
+    required: true
+  tag:
+    description: The exact tag of that release, such as v0.6.1.
+    required: true
+  package:
+    description: The Dappnode package name, such as example.public.dappnode.eth.
+    required: true
+  architecture:
+    description: The architecture to pin, as Dappnode names it, such as linux/amd64.
+    required: true
+  service-url:
+    description: The HTTPS base URL of the pinning service.
+    required: true
+  audience:
+    description: The OIDC audience the pinning service requires.
+    required: true
+outputs:
+  cid:
+    description: The CID of the pinned release directory.
+  ipfs-path:
+    description: The IPFS path, /ipfs/<CID>.
+  installer-link:
+    description: The Dappnode installer link, ending in %2Fipfs%2F<CID>.
+  failed-step:
+    description: Where a failed pin stopped. Empty on success.
 runs:
   using: node24
   main: dist/index.cjs
