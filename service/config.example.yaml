@@ -2,6 +2,14 @@
 # copy it and replace them with your own.
 
 service:
+  # Where the pin API listens. Bind it to the VPN interface's address to keep
+  # it off other networks.
+  listen: 0.0.0.0:8443
+  # The certificate for HTTPS, such as one from `tailscale cert`. The Action
+  # only talks HTTPS, so leave this out only behind a proxy that adds TLS.
+  tls:
+    certificate_path: /etc/release-pinner/tls/cert.pem
+    private_key_path: /etc/release-pinner/tls/key.pem
   # The OIDC audience the Action requests. Use a value unique to your service.
   audience: https://pinner.example.invalid
   # The Dappnode installer prefix. The service appends %2Fipfs%2F<CID>.

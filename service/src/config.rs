@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -22,6 +23,11 @@ pub struct Config {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceConfig {
+    /// The address the pin API listens on, such as `0.0.0.0:8443`.
+    pub listen: SocketAddr,
+    /// The certificate the pin API serves HTTPS with. Without it the service
+    /// speaks plain HTTP, for use behind a TLS proxy.
+    pub tls: Option<TlsConfig>,
     /// The OIDC audience the Action requests and the service requires.
     pub audience: String,
     /// The installer URL prefix; `%2Fipfs%2F<CID>` is appended to it.
@@ -36,6 +42,15 @@ pub struct ServiceConfig {
     pub kubo_api_url: String,
     /// Absolute path of the SQLite database that holds pin records.
     pub database_path: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsConfig {
+    /// PEM certificate chain, leaf first.
+    pub certificate_path: PathBuf,
+    /// PEM private key of the leaf certificate.
+    pub private_key_path: PathBuf,
 }
 
 /// Who may pin a package, and what a valid release of it contains.
@@ -175,6 +190,11 @@ impl ServiceConfig {
         }
         if !self.database_path.is_absolute() {
             return Err("database_path must be an absolute path".into());
+        }
+        if let Some(tls) = &self.tls
+            && !(tls.certificate_path.is_absolute() && tls.private_key_path.is_absolute())
+        {
+            return Err("tls paths must be absolute".into());
         }
         Ok(())
     }

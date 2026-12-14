@@ -1,21 +1,29 @@
 //! Imports verified files into Kubo, pins the directory and records it
-//! (Task 5). Retries, serialization and reconciliation are Task 6.
+//! (Task 5), one request at a time per release and safe to retry (Task 6).
+//!
+//! [`Pinner`] serializes requests by repository ID, package, tag and
+//! architecture. An identical retry reuses the recorded pin after checking
+//! that GitHub still describes the same files; changed assets or a replaced
+//! release are refused. Transient failures retry with bounded backoff, and
+//! after a failed import the service first checks whether Kubo pinned the
+//! expected CID anyway, because a lost or late answer can hide a success.
 //!
 //! The service only adds and pins. It never unpins, collects garbage or
 //! touches pins it did not make, so at capacity it refuses new pins and
 //! leaves existing ones for the operator.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::multipart::{Form, Part};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 
-use crate::api::{ErrorResponse, PinResponse, PinnedFile, StatusResponse, Step};
-use crate::fetch::{VerifiedRelease, read_limited};
+use crate::api::{ErrorResponse, PinRequest, PinResponse, PinnedFile, StatusResponse, Step};
+use crate::config::PackageRule;
+use crate::fetch::{Fetcher, VerifiedRelease, read_limited};
 
 /// Fixed import settings, so the same files give the same CID on any Kubo
 /// node whatever its `Import` configuration. They match Kubo's
@@ -37,6 +45,14 @@ pub const IMPORT_OPTIONS: &[(&str, &str)] = &[
     ("pin", "true"),
     // Progress lines keep the response alive while large files import.
     ("progress", "true"),
+];
+
+/// The waits between attempts at a step that may succeed on retry:
+/// fetching, pinning and recording. Other failures are final.
+const RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
 ];
 
 const MAX_RPC_RESPONSE_BYTES: u64 = 1 << 20;
@@ -167,12 +183,64 @@ impl Kubo {
         Ok(())
     }
 
-    /// Imports the staged files as one directory, pins it recursively and
-    /// returns the CIDs of the directory and of each file.
+    /// Imports and pins the release, then checks the pin.
+    async fn add(&self, release: &VerifiedRelease) -> Result<String, ErrorResponse> {
+        let (cid, file_cids) = self.import(release, false).await?;
+        self.check(&cid, release, &file_cids).await?;
+        Ok(cid)
+    }
+
+    /// Returns the release's CID if Kubo already holds it pinned and
+    /// complete, such as after an add whose answer was lost. Computes the
+    /// expected CID without storing anything.
+    async fn reconcile(&self, release: &VerifiedRelease) -> Result<String, ErrorResponse> {
+        let (cid, file_cids) = self.import(release, true).await?;
+        self.check(&cid, release, &file_cids).await?;
+        Ok(cid)
+    }
+
+    /// Whether `cid` is pinned recursively.
+    async fn is_pinned(&self, cid: &str) -> Result<bool, ErrorResponse> {
+        let response = self
+            .client
+            .post(self.url("pin/ls"))
+            .query(&[("arg", cid), ("type", "recursive")])
+            .send()
+            .await
+            .map_err(|e| pin_error(format!("pin/ls: {e}")))?;
+        let status = response.status();
+        let body = read_limited(response, MAX_RPC_RESPONSE_BYTES)
+            .await
+            .map_err(|e| pin_error(format!("pin/ls: {e}")))?;
+        if !status.is_success() {
+            let message = kubo_message(&body);
+            if message.contains("is not pinned") {
+                return Ok(false);
+            }
+            return Err(pin_error(format!("pin/ls: {message}")));
+        }
+        let pins: PinLs = serde_json::from_slice(&body)
+            .map_err(|e| pin_error(format!("pin/ls: unexpected answer: {e}")))?;
+        Ok(pins.keys.get(cid).is_some_and(|k| k.kind == "recursive"))
+    }
+
+    /// Imports the staged files as one directory and returns the CIDs of the
+    /// directory and of each file. Pins the directory recursively unless
+    /// `only_hash` is set, which stores nothing.
     async fn import(
         &self,
         release: &VerifiedRelease,
+        only_hash: bool,
     ) -> Result<(String, BTreeMap<String, String>), ErrorResponse> {
+        let mut options = IMPORT_OPTIONS.to_vec();
+        if only_hash {
+            for option in &mut options {
+                if option.0 == "pin" {
+                    option.1 = "false";
+                }
+            }
+            options.push(("only-hash", "true"));
+        }
         let mut form = Form::new();
         for file in &release.files {
             let handle = tokio::fs::File::open(release.dir().join(&file.name))
@@ -188,7 +256,7 @@ impl Kubo {
         let mut response = self
             .client
             .post(self.url("add"))
-            .query(IMPORT_OPTIONS)
+            .query(&options)
             .multipart(form)
             .send()
             .await
@@ -246,11 +314,7 @@ impl Kubo {
         release: &VerifiedRelease,
         file_cids: &BTreeMap<String, String>,
     ) -> Result<(), ErrorResponse> {
-        let pins: PinLs = self
-            .rpc("pin/ls", &[("arg", cid), ("type", "recursive")])
-            .await
-            .map_err(pin_error)?;
-        if pins.keys.get(cid).map(|k| k.kind.as_str()) != Some("recursive") {
+        if !self.is_pinned(cid).await? {
             return Err(pin_error(format!("{cid} is not pinned recursively")));
         }
 
@@ -292,6 +356,162 @@ fn kubo_message(body: &[u8]) -> String {
         .unwrap_or_else(|_| String::from_utf8_lossy(body).trim().to_owned())
 }
 
+/// Serves pin requests for one service. Requests for the same repository,
+/// package, tag and architecture run one at a time, so concurrent retries
+/// wait for the first and then reuse its pin.
+pub struct Pinner {
+    fetcher: Fetcher,
+    kubo: Kubo,
+    store: Store,
+    installer_base: String,
+    locks: Locks,
+}
+
+impl Pinner {
+    pub fn new(fetcher: Fetcher, kubo: Kubo, store: Store, installer_base: &str) -> Self {
+        Self {
+            fetcher,
+            kubo,
+            store,
+            installer_base: installer_base.to_owned(),
+            locks: Locks::default(),
+        }
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// Pins the requested release of `repository_id`, which must come from
+    /// the caller's verified token, or returns the existing pin of the same
+    /// release. Run it to completion even if the caller goes away: a
+    /// dropped future can leave a pin without a record until the next retry.
+    pub async fn request(
+        &self,
+        repository_id: u64,
+        rule: &PackageRule,
+        request: &PinRequest,
+    ) -> Result<PinResponse, ErrorResponse> {
+        let _turn = self
+            .locks
+            .lock((
+                repository_id,
+                request.package.clone(),
+                request.tag.clone(),
+                request.architecture.clone(),
+            ))
+            .await;
+        let existing = with_retries(|| async {
+            self.store
+                .get(
+                    repository_id,
+                    &request.package,
+                    &request.tag,
+                    &request.architecture,
+                )
+                .map_err(record_error)
+        })
+        .await?;
+        let mut used =
+            with_retries(|| async { self.store.package_bytes(&rule.name).map_err(record_error) })
+                .await?;
+
+        if let Some(existing) = existing {
+            // Compare GitHub's current metadata with the record instead of
+            // downloading the release again.
+            let files = with_retries(|| self.fetcher.current_files(repository_id, request)).await?;
+            existing.same_release(&PinRecord {
+                release_id: request.release_id,
+                files,
+                ..existing.clone()
+            })?;
+            if with_retries(|| self.kubo.is_pinned(&existing.cid)).await? {
+                return Ok(PinResponse::new(&existing.cid, &self.installer_base));
+            }
+            // The pin is gone, such as after an operator removed it. Pin the
+            // same files again; the record requires the same CID.
+            eprintln!(
+                "{} {}: recorded pin {} is gone from Kubo; pinning it again",
+                request.package, request.tag, existing.cid
+            );
+            used = used.saturating_sub(existing.total_bytes());
+        }
+
+        let release =
+            with_retries(|| self.fetcher.fetch(repository_id, rule, request, used)).await?;
+        pin(
+            &self.kubo,
+            &self.store,
+            repository_id,
+            release,
+            &self.installer_base,
+        )
+        .await
+    }
+}
+
+/// The repository ID, package, tag and architecture of a release.
+type ReleaseKey = (u64, String, String, String);
+
+/// One lock per release that has a request in progress.
+#[derive(Default)]
+struct Locks(Mutex<HashMap<ReleaseKey, Weak<tokio::sync::Mutex<()>>>>);
+
+impl Locks {
+    async fn lock(&self, key: ReleaseKey) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            match locks.get(&key).and_then(Weak::upgrade) {
+                Some(lock) => lock,
+                None => {
+                    let lock = Arc::new(tokio::sync::Mutex::new(()));
+                    locks.insert(key, Arc::downgrade(&lock));
+                    lock
+                }
+            }
+        };
+        lock.lock_owned().await
+    }
+}
+
+/// Whether a failure at `step` may pass on retry. Authentication fails the
+/// same way every time, and the rest need an operator.
+fn is_transient(step: Step) -> bool {
+    matches!(step, Step::Fetch | Step::Pin | Step::Record)
+}
+
+/// Runs `attempt` until it succeeds, fails for good, or runs out of
+/// [`RETRY_DELAYS`].
+async fn with_retries<T, F, Fut>(mut attempt: F) -> Result<T, ErrorResponse>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, ErrorResponse>>,
+{
+    let mut delays = RETRY_DELAYS.iter();
+    loop {
+        match attempt().await {
+            Err(error) if is_transient(error.step) => {
+                let Some(delay) = delays.next() else {
+                    return Err(error);
+                };
+                log_retry(&error, *delay);
+                tokio::time::sleep(*delay).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+fn log_retry(error: &ErrorResponse, delay: Duration) {
+    eprintln!(
+        "retrying in {}s after a {:?} failure: {}",
+        delay.as_secs(),
+        error.step,
+        error.message
+    );
+}
+
 /// Pins a verified release and records it. Success is returned only after
 /// the record is saved. The staged files are deleted when this returns.
 pub async fn pin(
@@ -322,10 +542,27 @@ pub async fn pin(
     {
         existing.same_release(&record(existing.cid.clone()))?;
     }
-    kubo.check_capacity(release.total_bytes()).await?;
-    let (cid, file_cids) = kubo.import(&release).await?;
-    kubo.check(&cid, &release, &file_cids).await?;
-    store.insert(&record(cid.clone()))?;
+    with_retries(|| kubo.check_capacity(release.total_bytes())).await?;
+
+    let mut delays = RETRY_DELAYS.iter();
+    let cid = loop {
+        let error = match kubo.add(&release).await {
+            Ok(cid) => break cid,
+            Err(error) => error,
+        };
+        let Some(delay) = delays.next().filter(|_| is_transient(error.step)) else {
+            return Err(error);
+        };
+        log_retry(&error, *delay);
+        tokio::time::sleep(*delay).await;
+        // A timed-out add may have finished, or may still finish, in Kubo.
+        // Add again only if the expected CID is not pinned by now.
+        if let Ok(cid) = kubo.reconcile(&release).await {
+            eprintln!("{cid}: Kubo had pinned it although the add failed");
+            break cid;
+        }
+    };
+    with_retries(|| async { store.insert(&record(cid.clone())) }).await?;
     Ok(PinResponse::new(&cid, installer_base))
 }
 
@@ -349,6 +586,10 @@ impl PinRecord {
             pin: PinResponse::new(&self.cid, installer_base),
             files: self.files.clone(),
         }
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
     }
 
     /// Fails unless `other` is the same release with the same files and CID.
@@ -464,7 +705,7 @@ impl Store {
                     record.release_id as i64,
                     record.cid,
                     serde_json::to_string(&record.files).expect("files serialize"),
-                    record.files.iter().map(|f| f.size).sum::<u64>() as i64,
+                    record.total_bytes() as i64,
                     pinned_at,
                 ],
             )
@@ -512,14 +753,18 @@ fn select(
 
 /// These tests run a real Kubo daemon: `ipfs` on `PATH`, or `KUBO_BIN`.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
 
     use tempfile::TempDir;
 
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::{StatusCode, Uri, header};
+    use axum::response::{IntoResponse, Response};
+
     use super::*;
-    use crate::fetch::Fetcher;
     use crate::fetch::fake_github::{self, FakeGitHub, REPOSITORY_ID};
     use crate::fetch::tests::{PACKAGE, config, request};
 
@@ -530,10 +775,10 @@ mod tests {
     }
 
     /// An offline Kubo daemon in a temporary repository.
-    struct Daemon {
+    pub(crate) struct Daemon {
         repo: TempDir,
         child: Child,
-        api: String,
+        pub(crate) api: String,
         /// Pins `ipfs init` made, such as the empty directory.
         initial_pins: Vec<String>,
     }
@@ -541,7 +786,7 @@ mod tests {
     impl Daemon {
         /// Starts a daemon whose own import defaults come from `profile`, so
         /// tests can show that the service's fixed settings win.
-        fn start(profile: &str, storage_max: Option<&str>) -> Self {
+        pub(crate) fn start(profile: &str, storage_max: Option<&str>) -> Self {
             let repo = TempDir::new().unwrap();
             let ipfs = |args: &[&str]| {
                 let status = Command::new(kubo_bin())
@@ -593,12 +838,12 @@ mod tests {
             panic!("Kubo did not start");
         }
 
-        fn kubo(&self) -> Kubo {
+        pub(crate) fn kubo(&self) -> Kubo {
             Kubo::new(&self.api).unwrap()
         }
 
         /// The CIDs pinned recursively since the daemon started.
-        async fn recursive_pins(&self) -> Vec<String> {
+        pub(crate) async fn recursive_pins(&self) -> Vec<String> {
             let pins: PinLs = self
                 .kubo()
                 .rpc("pin/ls", &[("type", "recursive")])
@@ -825,6 +1070,157 @@ mod tests {
         assert_eq!(error.step, Step::Pin);
         assert!(!error.operator_action);
         assert!(setup.record().is_none());
+    }
+
+    /// A proxy in front of Kubo that loses the answer to the first add that
+    /// pins: Kubo finishes the add, but the service sees the connection
+    /// drop. Returns its URL and the number of pinning adds it forwarded.
+    async fn lossy_proxy(kubo_api: &str) -> (String, Arc<AtomicUsize>) {
+        struct Proxy {
+            upstream: String,
+            client: reqwest::Client,
+            adds: Arc<AtomicUsize>,
+        }
+        async fn forward(
+            axum::extract::State(proxy): axum::extract::State<Arc<Proxy>>,
+            uri: Uri,
+            headers: axum::http::HeaderMap,
+            body: axum::body::Body,
+        ) -> Response {
+            let path = uri.path_and_query().unwrap().as_str();
+            let mut request = proxy
+                .client
+                .post(format!("{}{path}", proxy.upstream))
+                .body(reqwest::Body::wrap_stream(body.into_data_stream()));
+            if let Some(content_type) = headers.get(header::CONTENT_TYPE) {
+                request = request.header(header::CONTENT_TYPE, content_type);
+            }
+            let response = request.send().await.unwrap();
+            let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
+            let body = response.bytes().await.unwrap();
+            let pinning_add =
+                uri.path() == "/api/v0/add" && !uri.query().unwrap().contains("only-hash=true");
+            if pinning_add && proxy.adds.fetch_add(1, Ordering::SeqCst) == 0 {
+                let lost = futures_util::stream::once(async {
+                    Err::<axum::body::Bytes, _>(std::io::Error::other("answer lost"))
+                });
+                return axum::body::Body::from_stream(lost).into_response();
+            }
+            (status, body).into_response()
+        }
+        let adds = Arc::new(AtomicUsize::new(0));
+        let proxy = Arc::new(Proxy {
+            upstream: kubo_api.to_owned(),
+            client: reqwest::Client::new(),
+            adds: adds.clone(),
+        });
+        let app = axum::Router::new().fallback(forward).with_state(proxy);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, adds)
+    }
+
+    #[tokio::test]
+    async fn a_lost_kubo_answer_is_reconciled_without_adding_again() {
+        let daemon = Daemon::start("unixfs-v1-2025", None);
+        let (proxy, adds) = lossy_proxy(&daemon.api).await;
+        let setup = setup(FakeGitHub::good()).await;
+        let rule = setup.config.package(PACKAGE).unwrap();
+        let release = setup
+            .fetcher
+            .fetch(REPOSITORY_ID, rule, &request(), 0)
+            .await
+            .unwrap();
+        let response = pin(
+            &Kubo::new(&proxy).unwrap(),
+            &setup.store,
+            REPOSITORY_ID,
+            release,
+            INSTALLER,
+        )
+        .await
+        .unwrap();
+        // Success after one add means the service found the pin it never
+        // heard about, instead of adding the release again.
+        assert_eq!(adds.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            daemon.recursive_pins().await,
+            std::slice::from_ref(&response.cid)
+        );
+        assert_eq!(setup.record().unwrap().cid, response.cid);
+    }
+
+    /// A pinner for `fake` with its own staging, sharing `db_dir`'s records.
+    async fn pinner(fake: FakeGitHub, daemon: &Daemon, db_dir: &Path) -> (Pinner, TempDir) {
+        let staging = TempDir::new().unwrap();
+        let config = config(staging.path(), &[]);
+        let fetcher = Fetcher::new(&config.service, &fake.serve().await).unwrap();
+        let store = Store::open(&db_dir.join("pins.sqlite")).unwrap();
+        (
+            Pinner::new(fetcher, daemon.kubo(), store, INSTALLER),
+            staging,
+        )
+    }
+
+    #[tokio::test]
+    async fn retries_reuse_the_pin_and_refuse_a_changed_release() {
+        let daemon = Daemon::start("unixfs-v1-2025", None);
+        let db_dir = TempDir::new().unwrap();
+        let config = config(db_dir.path(), &[]);
+        let rule = config.package(PACKAGE).unwrap();
+        let fake = FakeGitHub::good();
+        let downloads = fake.downloads.clone();
+        let (good, _staging) = pinner(fake, &daemon, db_dir.path()).await;
+
+        let first = good.request(REPOSITORY_ID, rule, &request()).await.unwrap();
+        assert_eq!(downloads.load(Ordering::SeqCst), 4);
+        let again = good.request(REPOSITORY_ID, rule, &request()).await.unwrap();
+        assert_eq!(again, first);
+        // The retry checked GitHub's metadata without downloading anything.
+        assert_eq!(downloads.load(Ordering::SeqCst), 4);
+
+        // Same release, but GitHub now has a re-uploaded avatar.
+        let mut files = fake_github::good_files();
+        files[2].1.push(9);
+        let changed = FakeGitHub::new(&files);
+        let changed_downloads = changed.downloads.clone();
+        let (changed, _changed_staging) = pinner(changed, &daemon, db_dir.path()).await;
+        let error = changed
+            .request(REPOSITORY_ID, rule, &request())
+            .await
+            .unwrap_err();
+        assert_eq!(error.step, Step::Verify);
+        assert!(error.message.contains("changed after it was pinned"));
+        assert_eq!(changed_downloads.load(Ordering::SeqCst), 0);
+
+        // A new release under the same tag.
+        let mut replaced = FakeGitHub::good();
+        replaced.release["id"] = (fake_github::RELEASE_ID + 1).into();
+        let (replaced, _replaced_staging) = pinner(replaced, &daemon, db_dir.path()).await;
+        let mut other = request();
+        other.release_id += 1;
+        let error = replaced
+            .request(REPOSITORY_ID, rule, &other)
+            .await
+            .unwrap_err();
+        assert_eq!(error.step, Step::Verify);
+        assert!(error.message.contains("already pinned from release"));
+
+        // A record whose pin was removed is pinned again, to the same CID.
+        daemon
+            .kubo()
+            .rpc::<serde_json::Value>("pin/rm", &[("arg", &first.cid)])
+            .await
+            .unwrap();
+        assert!(daemon.recursive_pins().await.is_empty());
+        let repinned = good.request(REPOSITORY_ID, rule, &request()).await.unwrap();
+        assert_eq!(repinned, first);
+        assert_eq!(downloads.load(Ordering::SeqCst), 8);
+        assert_eq!(
+            daemon.recursive_pins().await,
+            std::slice::from_ref(&first.cid)
+        );
     }
 
     #[test]

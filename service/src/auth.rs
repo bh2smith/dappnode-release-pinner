@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::{Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::jwk::{AlgorithmParameters, JwkSet};
@@ -27,9 +27,8 @@ use crate::config::{Config, Event, PackageRule};
 /// The issuer of GitHub Actions OIDC tokens.
 pub const GITHUB_ISSUER: &str = "https://token.actions.githubusercontent.com";
 
-/// Where GitHub publishes the keys that sign its OIDC tokens. Load them with
-/// [`Authenticator::set_keys`] at startup and again on
-/// [`AuthError::UnknownKey`].
+/// Where GitHub publishes the keys that sign its OIDC tokens. [`KeySource`]
+/// loads them at startup and again on [`AuthError::UnknownKey`].
 pub const GITHUB_JWKS_URL: &str = "https://token.actions.githubusercontent.com/.well-known/jwks";
 
 /// Allowed clock skew, in seconds, for `exp` and `nbf`.
@@ -191,6 +190,65 @@ impl Authenticator {
     }
 }
 
+/// Downloads GitHub's signing keys: at startup, and again when a token names
+/// a key the service does not have. Reloads at most once a minute, so tokens
+/// with made-up key IDs cannot make the service flood GitHub.
+pub struct KeySource {
+    client: reqwest::Client,
+    url: String,
+    last_reload: tokio::sync::Mutex<Option<Instant>>,
+}
+
+impl KeySource {
+    pub fn new(url: &str) -> Result<Self, String> {
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            client,
+            url: url.to_owned(),
+            last_reload: tokio::sync::Mutex::new(None),
+        })
+    }
+
+    /// The JWKS document.
+    pub async fn fetch(&self) -> Result<String, String> {
+        let failed = |e: String| format!("cannot load signing keys from {}: {e}", self.url);
+        let response = self
+            .client
+            .get(&self.url)
+            .send()
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        if !response.status().is_success() {
+            return Err(failed(format!("answered {}", response.status())));
+        }
+        let body = crate::fetch::read_limited(response, MAX_JWKS_BYTES)
+            .await
+            .map_err(failed)?;
+        String::from_utf8(body).map_err(|e| failed(e.to_string()))
+    }
+
+    /// Replaces `auth`'s keys with the current ones, unless they were
+    /// reloaded less than [`MIN_KEY_RELOAD`] ago.
+    pub async fn reload(&self, auth: &Authenticator) {
+        let mut last = self.last_reload.lock().await;
+        if last.is_some_and(|at| at.elapsed() < MIN_KEY_RELOAD) {
+            return;
+        }
+        *last = Some(Instant::now());
+        if let Err(error) = self.fetch().await.and_then(|jwks| auth.set_keys(&jwks)) {
+            eprintln!("{error}");
+        }
+    }
+}
+
+const MAX_JWKS_BYTES: u64 = 1 << 20;
+/// The shortest time between two key reloads.
+pub const MIN_KEY_RELOAD: Duration = Duration::from_secs(60);
+
 fn parse_keys(jwks: &str) -> Result<HashMap<String, DecodingKey>, String> {
     let set: JwkSet = serde_json::from_str(jwks).map_err(|e| format!("invalid JWKS: {e}"))?;
     let mut keys = HashMap::new();
@@ -338,7 +396,7 @@ impl UsedTokens {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use jsonwebtoken::{EncodingKey, Header};
@@ -347,7 +405,7 @@ mod tests {
     use super::*;
 
     const EXAMPLE: &str = include_str!("../config.example.yaml");
-    const JWKS: &str = include_str!("../testdata/oidc-test-jwks.json");
+    pub(crate) const JWKS: &str = include_str!("../testdata/oidc-test-jwks.json");
     /// A throwaway key that signs test tokens. It has no other use.
     const PRIVATE_KEY: &[u8] = include_bytes!("../testdata/oidc-test-key.pem");
     const AUDIENCE: &str = "https://pinner.example.invalid";
@@ -370,7 +428,7 @@ mod tests {
 
     /// Claims as GitHub sends them for a release job in the approved
     /// workflow and environment.
-    fn claims() -> Value {
+    pub(crate) fn claims() -> Value {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let now = now();
         json!({
@@ -395,7 +453,7 @@ mod tests {
         })
     }
 
-    fn with(changes: Value) -> Value {
+    pub(crate) fn with(changes: Value) -> Value {
         let mut claims = claims();
         for (key, value) in changes.as_object().unwrap() {
             if value.is_null() {
@@ -411,7 +469,7 @@ mod tests {
         jsonwebtoken::encode(header, claims, key).unwrap()
     }
 
-    fn sign(claims: &Value) -> String {
+    pub(crate) fn sign(claims: &Value) -> String {
         let mut header = Header::new(Algorithm::RS256);
         header.kid = Some("test-key".into());
         sign_with(

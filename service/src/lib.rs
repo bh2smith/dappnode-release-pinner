@@ -5,3 +5,4 @@ pub mod auth;
 pub mod config;
 pub mod fetch;
 pub mod pin;
+pub mod server;

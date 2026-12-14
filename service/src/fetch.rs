@@ -167,25 +167,7 @@ impl Fetcher {
             )));
         }
 
-        let release = self.release(repository_id, request.release_id).await?;
-        if release.id != request.release_id {
-            return Err(verify_error(format!(
-                "GitHub returned release {} for release ID {}",
-                release.id, request.release_id
-            )));
-        }
-        if release.tag_name != request.tag {
-            return Err(verify_error(format!(
-                "release {} has tag {}, not {}",
-                release.id, release.tag_name, request.tag
-            )));
-        }
-        if release.draft {
-            return Err(verify_error(format!(
-                "release {} is not published",
-                release.id
-            )));
-        }
+        let release = self.checked_release(repository_id, request).await?;
         let assets = index_assets(&release.assets)?;
 
         let dir = tempfile::Builder::new()
@@ -314,6 +296,55 @@ impl Fetcher {
             dir,
             _slot: slot,
         })
+    }
+
+    /// The release's files as GitHub describes them now, sorted by name,
+    /// without downloading them. An identical retry compares them with the
+    /// record of an earlier pin.
+    pub async fn current_files(
+        &self,
+        repository_id: u64,
+        request: &PinRequest,
+    ) -> Result<Vec<PinnedFile>, ErrorResponse> {
+        let release = self.checked_release(repository_id, request).await?;
+        index_assets(&release.assets)?
+            .values()
+            .map(|a| {
+                Ok(PinnedFile {
+                    name: a.name.clone(),
+                    size: a.size,
+                    sha256: expected_sha256(a)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The requested release, once it is published under the requested tag.
+    async fn checked_release(
+        &self,
+        repository_id: u64,
+        request: &PinRequest,
+    ) -> Result<Release, ErrorResponse> {
+        let release = self.release(repository_id, request.release_id).await?;
+        if release.id != request.release_id {
+            return Err(verify_error(format!(
+                "GitHub returned release {} for release ID {}",
+                release.id, request.release_id
+            )));
+        }
+        if release.tag_name != request.tag {
+            return Err(verify_error(format!(
+                "release {} has tag {}, not {}",
+                release.id, release.tag_name, request.tag
+            )));
+        }
+        if release.draft {
+            return Err(verify_error(format!(
+                "release {} is not published",
+                release.id
+            )));
+        }
+        Ok(release)
     }
 
     async fn release(&self, repository_id: u64, release_id: u64) -> Result<Release, ErrorResponse> {
@@ -500,6 +531,8 @@ pub(crate) async fn read_limited(
 pub(crate) mod fake_github {
     use std::collections::HashMap;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use axum::Router;
     use axum::extract::{Path, State};
@@ -517,6 +550,10 @@ pub(crate) mod fake_github {
         pub bodies: HashMap<u64, Vec<u8>>,
         /// Send downloads without a Content-Length, as a chunked stream.
         pub chunked: bool,
+        /// How long each download waits before it starts.
+        pub delay: Duration,
+        /// How many asset downloads were served.
+        pub downloads: Arc<AtomicUsize>,
     }
 
     /// The release files of `example.public.dappnode.eth` 0.6.1 for
@@ -575,6 +612,8 @@ pub(crate) mod fake_github {
                 release,
                 bodies,
                 chunked: false,
+                delay: Duration::ZERO,
+                downloads: Arc::default(),
             }
         }
 
@@ -630,6 +669,8 @@ pub(crate) mod fake_github {
     }
 
     async fn download(State(fake): State<Arc<FakeGitHub>>, Path(id): Path<u64>) -> Response {
+        fake.downloads.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(fake.delay).await;
         match fake.bodies.get(&id) {
             Some(body) if fake.chunked => {
                 let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
