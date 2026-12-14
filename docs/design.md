@@ -2,6 +2,17 @@
 
 This is the design the implementation must follow. Package rules live in configuration, so consumers need no custom code in the pinner.
 
+## Decisions
+
+- The service is written in Rust and ships as its own Dappnode package. It talks to Dappnode's Kubo node through the RPC API on the internal Docker network.
+- The Action is a TypeScript (JavaScript) Action in `action/`, referenced as `bh2smith/dappnode-release-pinner/action@vX`.
+- Package rules live in one YAML file on the service.
+- The installer link is a configured URL prefix followed by the encoded `%2Fipfs%2F<CID>`.
+- A status read returns only the record for the caller's own repository and tag.
+- The first version pins public releases only. Private releases, which need a GitHub App, come later.
+- Pin records and used OIDC token IDs persist in SQLite next to the service.
+- The project is MIT licensed.
+
 ## The Action requests one published release
 
 - Runs after publication, or on an approved rerun for an exact tag. Inputs: release ID, tag, package and architecture.
