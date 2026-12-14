@@ -1,0 +1,32 @@
+# Example configuration for the pinning service. Every value is a placeholder;
+# copy it and replace them with your own.
+
+service:
+  # The OIDC audience the Action requests. Use a value unique to your service.
+  audience: https://pinner.example.invalid
+  # The Dappnode installer prefix. The service appends %2Fipfs%2F<CID>.
+  installer_base: http://my.dappnode/installer/public/
+  staging_dir: /var/lib/release-pinner/staging
+  free_space_reserve_bytes: 10737418240 # 10 GiB
+  max_concurrent_pins: 1
+
+packages:
+  - name: example.public.dappnode.eth
+    # Find it with: gh api repos/OWNER/NAME --jq .id
+    repository_id: 123456789
+    workflow: .github/workflows/release.yml
+    # Tag refs for release events, main for approved manual reruns.
+    ref_pattern: 'refs/tags/v\d+\.\d+\.\d+|refs/heads/main'
+    environment: ipfs-pin
+    events: [release, workflow_dispatch]
+    tag_pattern: 'v\d+\.\d+\.\d+'
+    architectures: [linux/amd64]
+    files:
+      - dappnode_package.json
+      - docker-compose.yml
+      - avatar.png
+      - example.public.dappnode.eth_{version}_{architecture}.txz
+    limits:
+      max_file_bytes: 2147483648 # 2 GiB
+      max_bundle_bytes: 2684354560 # 2.5 GiB
+      max_package_bytes: 21474836480 # 20 GiB
