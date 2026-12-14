@@ -19,14 +19,16 @@ use crate::fetch::{VerifiedRelease, read_limited};
 
 /// Fixed import settings, so the same files give the same CID on any Kubo
 /// node whatever its `Import` configuration. They match Kubo's
-/// `unixfs-v1-2025` profile (IPIP-499). Kubo ignores options it does not
-/// know, so the node must support all of them.
+/// `legacy-cid-v0` profile (IPIP-499), as the Dappnode SDK uses: the Dappnode
+/// installer rejects raw-leaf files ("Expected type: file, got: raw"), so the
+/// newer `unixfs-v1-2025` profile gives CIDs it cannot install. Kubo ignores
+/// options it does not know, so the node must support all of them.
 pub const IMPORT_OPTIONS: &[(&str, &str)] = &[
-    ("cid-version", "1"),
+    ("cid-version", "0"),
     ("hash", "sha2-256"),
-    ("raw-leaves", "true"),
-    ("chunker", "size-1048576"),
-    ("max-file-links", "1024"),
+    ("raw-leaves", "false"),
+    ("chunker", "size-262144"),
+    ("max-file-links", "174"),
     ("trickle", "false"),
     ("inline", "false"),
     ("wrap-with-directory", "true"),
@@ -609,7 +611,7 @@ mod tests {
         }
 
         /// The CID the Kubo CLI gives `files` as a wrapped directory under the
-        /// `unixfs-v1-2025` profile, computed without the service's code.
+        /// daemon's profile, computed without the service's code.
         fn cli_cid(&self, files: &[(String, Vec<u8>)]) -> String {
             let dir = TempDir::new().unwrap();
             let paths: Vec<_> = files
@@ -690,8 +692,10 @@ mod tests {
     async fn pins_the_same_cid_whatever_the_node_defaults() {
         let legacy = Daemon::start("legacy-cid-v0", None);
         let modern = Daemon::start("unixfs-v1-2025", None);
-        let expected = modern.cli_cid(&fake_github::good_files());
-        assert!(expected.starts_with("bafy"), "{expected}");
+        let expected = legacy.cli_cid(&fake_github::good_files());
+        // Matching the legacy CLI also means no file is a raw leaf, which the
+        // Dappnode installer rejects.
+        assert!(expected.starts_with("Qm"), "{expected}");
 
         for daemon in [&legacy, &modern] {
             let setup = setup(FakeGitHub::good()).await;

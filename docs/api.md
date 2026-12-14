@@ -16,9 +16,9 @@ Unknown fields are rejected. On success the service answers `200` with:
 
 ```json
 {
-  "cid": "bafy…",
-  "ipfs_path": "/ipfs/bafy…",
-  "installer_link": "http://my.dappnode/installer/public/%2Fipfs%2Fbafy…"
+  "cid": "Qm…",
+  "ipfs_path": "/ipfs/Qm…",
+  "installer_link": "http://my.dappnode/installer/public/%2Fipfs%2FQm…"
 }
 ```
 
