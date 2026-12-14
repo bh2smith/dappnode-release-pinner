@@ -12,6 +12,7 @@ A maintainer tags a release by hand, and the project's existing workflow publish
 - [`service/`](service/) is the pinning service that runs next to the IPFS node. It authenticates the request with a GitHub OIDC token, fetches the release from GitHub itself, verifies every asset's size and SHA-256 digest, then pins the files as one directory.
 - [`examples/`](examples/) holds a disposable example package and workflow. It contains no real network addresses, credentials or release data.
 - [`docs/design.md`](docs/design.md) describes the security model, transports and failure handling.
+- [`docs/api.md`](docs/api.md) describes the pin API and the service configuration.
 
 A failed pin never affects the published release. Manual upload stays the fallback.
 
