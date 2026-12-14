@@ -528,7 +528,7 @@ pub(crate) mod fake_github {
             "architectures": ["linux/amd64"],
             "type": "service"
         });
-        // Bigger than one 1 MiB import chunk, so chunking affects the CID.
+        // Several 256 KiB import chunks, so chunking affects the CID.
         let image: Vec<u8> = (0..3_000_000u32)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
             .collect();
