@@ -18,3 +18,7 @@ A failed pin never affects the published release. Manual upload stays the fallba
 ## Pinned files are public
 
 Anything pinned to IPFS can be fetched by anyone who learns its CID, even when the GitHub repository is private. Unpinning cannot recall copies other nodes already hold. Pin only releases you are willing to publish.
+
+## License
+
+[MIT](LICENSE)
