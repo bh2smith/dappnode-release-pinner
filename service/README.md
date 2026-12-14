@@ -2,7 +2,52 @@
 
 The restricted pinning service, written in Rust, that verifies a release and pins it to the local IPFS node. See [the design](../docs/design.md).
 
-Not implemented yet.
+It serves one endpoint, `/v1/pins` ([docs/api.md](../docs/api.md)), and nothing else.
+
+## Run it as a plain binary
+
+Before it is packaged for Dappnode, the service runs as a single binary with one configuration file. It needs Rust to build and, at runtime, Kubo's RPC API and outbound HTTPS to GitHub.
+
+1. Build it on the machine that will run it, or on another Linux machine with the same CPU architecture:
+
+   ```sh
+   cd service
+   cargo build --release --locked
+   # The binary is target/release/release-pinner-service.
+   ```
+
+2. Copy [`config.example.yaml`](config.example.yaml) and fill it in. Every field is documented there. The values that matter most:
+
+   - `packages[].repository_id`: find it with `gh api repos/OWNER/NAME --jq .id`.
+   - `audience`: the same value as the Action's `audience` input.
+   - `kubo_api_url`: Kubo's RPC API. `ipfs.dappnode` resolves only inside Dappnode's Docker network, so a binary on the host needs the IPFS container's address, such as `http://172.33.1.5:5001`. Find it with `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' DAppNodeCore-ipfs.dnp.dappnode.eth`.
+   - `staging_dir` and `database_path`: absolute paths on a disk with room for the largest release. The service creates them.
+   - `listen` and `tls`: see the next step.
+
+3. Give it HTTPS. The Action sends its token only over HTTPS, so pick one:
+
+   - Serve HTTPS directly. On Tailscale, `tailscale cert <machine>.<tailnet>.ts.net` writes a certificate and key; set `tls.certificate_path` and `tls.private_key_path` to them, and `listen` to the machine's Tailscale address with a port such as `100.x.y.z:8443`. The service URL is then `https://<machine>.<tailnet>.ts.net:8443`.
+   - Put a TLS proxy in front. Remove the `tls` section, set `listen: 127.0.0.1:8080`, and run `tailscale serve --bg --https=8443 http://127.0.0.1:8080`, or the WireGuard host's own proxy.
+
+4. Check the file, then start the service:
+
+   ```sh
+   ./release-pinner-service --check /path/to/config.yaml
+   ./release-pinner-service /path/to/config.yaml
+   ```
+
+   Without a path it reads `/etc/release-pinner/config.yaml`. It loads GitHub's signing keys before it listens, and exits on any configuration error. It logs one line per request to stderr and stops on Ctrl-C or SIGTERM.
+
+5. Check that it answers. A request without a token is refused with the API's error body:
+
+   ```sh
+   curl -i 'https://<host>:8443/v1/pins?package=x&tag=v1&architecture=linux/amd64'
+   # HTTP/2 401 ... {"step":"authenticate",...}
+   ```
+
+   Then rerun the release workflow's pin job with `service-url` set to the service URL.
+
+Records and used token IDs live in the SQLite file at `database_path`; keep it across restarts. Stopping the service never removes pins.
 
 ## Layout
 
@@ -13,8 +58,9 @@ Each module has one owner task, so parallel work rarely touches the same file.
 - `src/auth.rs`: OIDC verification and authorization (Task 3).
 - `src/fetch.rs`: fetching and verifying a release (Task 4).
 - `src/pin.rs`: pinning to Kubo, records and retries (Tasks 5 and 6).
+- `src/server.rs`: the HTTP(S) server that wires them together (Task 6).
 
-Check a configuration file with `cargo run -- config.example.yaml`.
+Check a configuration file with `cargo run -- --check config.example.yaml`.
 
 ## Development
 

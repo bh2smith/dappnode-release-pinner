@@ -1,0 +1,593 @@
+//! The pin API over HTTP or HTTPS (Task 6): `POST /v1/pins` and the scoped
+//! `GET /v1/pins` status read, as `docs/api.md` describes. Nothing else is
+//! served.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum_server::Handle;
+use axum_server::tls_rustls::RustlsConfig;
+use serde::Deserialize;
+
+use crate::api::{ErrorResponse, PINS_PATH, PinRequest, Step};
+use crate::auth::{AuthError, Authenticator, Caller, KeySource, UsedTokens};
+use crate::config::Config;
+use crate::fetch::Fetcher;
+use crate::pin::{Kubo, Pinner, Store};
+
+/// Pin requests are a few hundred bytes.
+const MAX_BODY_BYTES: usize = 16 << 10;
+/// How long a shutdown waits for open requests.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+/// The waits between attempts to load GitHub's signing keys at startup.
+const STARTUP_KEY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+];
+
+/// Everything a request needs.
+pub struct Service {
+    config: Config,
+    auth: Authenticator,
+    keys: KeySource,
+    pinner: Pinner,
+}
+
+impl Service {
+    /// Opens the database and staging, and loads GitHub's signing keys from
+    /// `jwks_url`. Release files come from `github_api`.
+    pub async fn start(
+        config: Config,
+        github_api: &str,
+        jwks_url: &str,
+    ) -> Result<Arc<Self>, String> {
+        let service = &config.service;
+        if let Some(dir) = service.database_path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        }
+        let store = Store::open(&service.database_path)?;
+        let used = UsedTokens::open(&service.database_path)
+            .map_err(|e| format!("cannot open {}: {e}", service.database_path.display()))?;
+        let fetcher = Fetcher::new(service, github_api).map_err(|e| {
+            format!(
+                "cannot prepare staging in {}: {e}",
+                service.staging_dir.display()
+            )
+        })?;
+        let kubo = Kubo::new(&service.kubo_api_url)?;
+
+        let keys = KeySource::new(jwks_url)?;
+        let mut delays = STARTUP_KEY_DELAYS.iter();
+        let jwks = loop {
+            match keys.fetch().await {
+                Ok(jwks) => break jwks,
+                Err(error) => match delays.next() {
+                    Some(delay) => {
+                        eprintln!("{error}; retrying in {}s", delay.as_secs());
+                        tokio::time::sleep(*delay).await;
+                    }
+                    None => return Err(error),
+                },
+            }
+        };
+        let auth = Authenticator::new(&jwks, used)?;
+
+        let pinner = Pinner::new(fetcher, kubo, store, &service.installer_base);
+        Ok(Arc::new(Self {
+            config,
+            auth,
+            keys,
+            pinner,
+        }))
+    }
+
+    /// Authenticates the request's bearer token and authorizes it for
+    /// `package`, `tag` and `architecture`. Reloads GitHub's keys once if
+    /// the token names a key the service does not have.
+    async fn authorize(
+        &self,
+        headers: &HeaderMap,
+        package: &str,
+        tag: &str,
+        architecture: &str,
+    ) -> Result<Caller<'_>, ErrorResponse> {
+        let token = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or_else(|| {
+                ErrorResponse::new(
+                    Step::Authenticate,
+                    "the request has no Authorization: Bearer token",
+                )
+            })?;
+        let check = || {
+            self.auth
+                .authorize(&self.config, token, package, tag, architecture)
+        };
+        match check() {
+            Err(AuthError::UnknownKey(_)) => {
+                self.keys.reload(&self.auth).await;
+                check()
+            }
+            result => result,
+        }
+        .map_err(ErrorResponse::from)
+    }
+}
+
+/// The pin API's routes.
+pub fn router(service: Arc<Service>) -> Router {
+    Router::new()
+        .route(PINS_PATH, get(read_status).post(request_pin))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .with_state(service)
+}
+
+/// Serves the pin API on `listener` until `handle` shuts it down, with HTTPS
+/// when the configuration has a certificate.
+pub async fn serve(
+    service: Arc<Service>,
+    listener: std::net::TcpListener,
+    handle: Handle<SocketAddr>,
+) -> std::io::Result<()> {
+    let tls = match &service.config.service.tls {
+        Some(tls) => Some(
+            RustlsConfig::from_pem_file(&tls.certificate_path, &tls.private_key_path)
+                .await
+                .map_err(|e| {
+                    std::io::Error::new(e.kind(), format!("cannot load the TLS certificate: {e}"))
+                })?,
+        ),
+        None => None,
+    };
+    let app = router(service).into_make_service();
+    match tls {
+        Some(tls) => {
+            axum_server::from_tcp_rustls(listener, tls)?
+                .handle(handle)
+                .serve(app)
+                .await
+        }
+        None => {
+            axum_server::from_tcp(listener)?
+                .handle(handle)
+                .serve(app)
+                .await
+        }
+    }
+}
+
+/// Runs the service from `config` until it receives SIGINT or SIGTERM.
+pub async fn run(config: Config) -> Result<(), String> {
+    let listen = config.service.listen;
+    let scheme = if config.service.tls.is_some() {
+        "https"
+    } else {
+        "http"
+    };
+    let service = Service::start(
+        config,
+        crate::fetch::GITHUB_API,
+        crate::auth::GITHUB_JWKS_URL,
+    )
+    .await?;
+    let listener = std::net::TcpListener::bind(listen)
+        .map_err(|e| format!("cannot listen on {listen}: {e}"))?;
+    let handle = Handle::new();
+    tokio::spawn(shutdown_on_signal(handle.clone()));
+    eprintln!("serving the pin API on {scheme}://{listen}{PINS_PATH}");
+    if scheme == "http" {
+        eprintln!(
+            "no tls is configured; put a TLS proxy in front, since the Action only uses HTTPS"
+        );
+    }
+    serve(service, listener, handle)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn shutdown_on_signal(handle: Handle<SocketAddr>) {
+    let interrupt = tokio::signal::ctrl_c();
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        _ = interrupt => {}
+        _ = terminate => {}
+    }
+    eprintln!("shutting down");
+    handle.graceful_shutdown(Some(SHUTDOWN_GRACE));
+}
+
+async fn request_pin(
+    State(service): State<Arc<Service>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let request: PinRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(e) => return bad_request(format!("invalid pin request: {e}")),
+    };
+    let caller = match service
+        .authorize(
+            &headers,
+            &request.package,
+            &request.tag,
+            &request.architecture,
+        )
+        .await
+    {
+        Ok(caller) => (caller.repository_id, caller.repository),
+        Err(error) => return failure(error),
+    };
+
+    // Pin in a task of its own, so a caller that disconnects cannot stop it
+    // halfway. Its retry then finds the finished pin.
+    let task = tokio::spawn(async move {
+        let (repository_id, repository) = caller;
+        let rule = service
+            .config
+            .package(&request.package)
+            .expect("authorized packages are configured");
+        let result = service.pinner.request(repository_id, rule, &request).await;
+        let what = format!(
+            "{repository} {} {} {}",
+            request.package, request.tag, request.architecture
+        );
+        match &result {
+            Ok(pin) => eprintln!("{what}: pinned {}", pin.cid),
+            Err(error) => eprintln!("{what}: {:?} failed: {}", error.step, error.message),
+        }
+        result
+    });
+    match task.await {
+        Ok(Ok(pin)) => axum::Json(pin).into_response(),
+        Ok(Err(error)) => failure(error),
+        Err(e) => failure(ErrorResponse::new(
+            Step::Pin,
+            format!("the pin task failed: {e}"),
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusQuery {
+    package: String,
+    tag: String,
+    architecture: String,
+}
+
+async fn read_status(
+    State(service): State<Arc<Service>>,
+    headers: HeaderMap,
+    query: Result<Query<StatusQuery>, QueryRejection>,
+) -> Response {
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(e) => return bad_request(format!("invalid status query: {}", e.body_text())),
+    };
+    let caller = match service
+        .authorize(&headers, &query.package, &query.tag, &query.architecture)
+        .await
+    {
+        Ok(caller) => caller,
+        Err(error) => return failure(error),
+    };
+    match service.pinner.store().get(
+        caller.repository_id,
+        &query.package,
+        &query.tag,
+        &query.architecture,
+    ) {
+        Ok(Some(record)) => {
+            axum::Json(record.status(&service.config.service.installer_base)).into_response()
+        }
+        Ok(None) => failure(ErrorResponse::new(
+            Step::NotFound,
+            format!(
+                "{} has no pin of {} {} {}",
+                caller.repository, query.package, query.tag, query.architecture
+            ),
+        )),
+        Err(e) => failure(ErrorResponse::new(Step::Record, e)),
+    }
+}
+
+/// A malformed request. The caller must change it, so it counts as a
+/// verification failure that needs someone to act.
+fn bad_request(message: String) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        axum::Json(ErrorResponse::new(Step::Verify, message)),
+    )
+        .into_response()
+}
+
+fn failure(error: ErrorResponse) -> Response {
+    let status = match error.step {
+        Step::Authenticate => StatusCode::UNAUTHORIZED,
+        Step::Authorize => StatusCode::FORBIDDEN,
+        Step::Fetch | Step::Pin => StatusCode::BAD_GATEWAY,
+        Step::Verify => StatusCode::UNPROCESSABLE_ENTITY,
+        Step::Capacity => StatusCode::SERVICE_UNAVAILABLE,
+        Step::Record => StatusCode::INTERNAL_SERVER_ERROR,
+        Step::NotFound => StatusCode::NOT_FOUND,
+    };
+    (status, axum::Json(error)).into_response()
+}
+
+/// These tests drive the service over HTTPS with signed test tokens, the fake
+/// GitHub and a real Kubo daemon.
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::Ordering;
+
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::api::{PinResponse, StatusResponse};
+    use crate::auth::tests::{JWKS, claims, sign, with};
+    use crate::fetch::fake_github::{FakeGitHub, RELEASE_ID, REPOSITORY_ID};
+    use crate::fetch::tests::{PACKAGE, config, request};
+    use crate::pin::tests::Daemon;
+
+    struct TestServer {
+        url: String,
+        client: reqwest::Client,
+        dir: TempDir,
+    }
+
+    /// Serves `jwks` the way GitHub serves its signing keys.
+    async fn serve_jwks(jwks: Arc<Mutex<String>>) -> String {
+        let app = Router::new().route(
+            "/.well-known/jwks",
+            get(move || {
+                let jwks = jwks.clone();
+                async move { jwks.lock().unwrap().clone() }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/.well-known/jwks", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
+    }
+
+    impl TestServer {
+        /// Starts the service over HTTPS with a fresh self-signed certificate.
+        async fn start(fake: FakeGitHub, kubo_api: &str, jwks: Arc<Mutex<String>>) -> Self {
+            let dir = TempDir::new().unwrap();
+            let path = |name: &str| dir.path().join(name).display().to_string();
+            let certified = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
+            std::fs::write(path("cert.pem"), certified.cert.pem()).unwrap();
+            std::fs::write(path("key.pem"), certified.signing_key.serialize_pem()).unwrap();
+            let config = config(
+                &dir.path().join("staging"),
+                &[
+                    (
+                        "repository_id: 123456789",
+                        &format!("repository_id: {REPOSITORY_ID}"),
+                    ),
+                    (
+                        "kubo_api_url: http://ipfs.dappnode:5001",
+                        &format!("kubo_api_url: {kubo_api}"),
+                    ),
+                    (
+                        "database_path: /var/lib/release-pinner/pins.sqlite",
+                        &format!("database_path: {}", path("db/pins.sqlite")),
+                    ),
+                    ("/etc/release-pinner/tls/cert.pem", &path("cert.pem")),
+                    ("/etc/release-pinner/tls/key.pem", &path("key.pem")),
+                ],
+            );
+            let service = Service::start(config, &fake.serve().await, &serve_jwks(jwks).await)
+                .await
+                .unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(serve(service, listener, Handle::new()));
+            let client = reqwest::Client::builder()
+                .tls_certs_only([
+                    reqwest::Certificate::from_pem(certified.cert.pem().as_bytes()).unwrap(),
+                ])
+                .build()
+                .unwrap();
+            Self {
+                url: format!("https://localhost:{port}{PINS_PATH}"),
+                client,
+                dir,
+            }
+        }
+
+        /// A pin request with a fresh token for the approved release job.
+        fn pin(&self) -> reqwest::RequestBuilder {
+            self.client
+                .post(&self.url)
+                .bearer_auth(token())
+                .json(&request())
+        }
+
+        fn status(&self) -> reqwest::RequestBuilder {
+            self.client
+                .get(&self.url)
+                .query(&[
+                    ("package", PACKAGE),
+                    ("tag", "v0.6.1"),
+                    ("architecture", "linux/amd64"),
+                ])
+                .bearer_auth(token())
+        }
+
+        fn records(&self) -> i64 {
+            rusqlite::Connection::open(self.dir.path().join("db/pins.sqlite"))
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM pins", [], |row| row.get(0))
+                .unwrap()
+        }
+    }
+
+    fn token() -> String {
+        sign(&with(json!({ "repository_id": REPOSITORY_ID.to_string() })))
+    }
+
+    async fn error(response: reqwest::Response) -> (u16, ErrorResponse) {
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_lost_response_and_concurrent_retries_give_one_pin_and_one_record() {
+        let daemon = Daemon::start("unixfs-v1-2025", None);
+        let mut fake = FakeGitHub::good();
+        // Slow downloads keep the first pin running while its caller gives up
+        // and the retries arrive.
+        fake.delay = Duration::from_millis(400);
+        let downloads = fake.downloads.clone();
+        let server =
+            TestServer::start(fake, &daemon.api, Arc::new(Mutex::new(JWKS.to_owned()))).await;
+
+        let lost = server
+            .pin()
+            .timeout(Duration::from_millis(600))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(lost.is_timeout(), "{lost}");
+        assert_eq!(server.records(), 0, "the first pin should still be running");
+
+        let retries = futures_util::future::join_all((0..3).map(|_| server.pin().send())).await;
+        let mut answers = Vec::new();
+        for retry in retries {
+            let retry = retry.unwrap();
+            assert_eq!(retry.status(), 200);
+            answers.push(retry.json::<PinResponse>().await.unwrap());
+        }
+        let pin = answers[0].clone();
+        assert!(answers.iter().all(|a| *a == pin), "{answers:?}");
+        assert_eq!(
+            pin,
+            PinResponse::new(&pin.cid, "http://my.dappnode/installer/public/")
+        );
+
+        // Each of the four files was downloaded once, by the first request.
+        assert_eq!(downloads.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            daemon.recursive_pins().await,
+            std::slice::from_ref(&pin.cid)
+        );
+        assert_eq!(server.records(), 1);
+
+        let status = server.status().send().await.unwrap();
+        assert_eq!(status.status(), 200);
+        let status: StatusResponse = status.json().await.unwrap();
+        assert_eq!(status.pin, pin);
+        assert_eq!(status.release_id, RELEASE_ID);
+        let names: Vec<_> = status.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "avatar.png",
+                "dappnode_package.json",
+                "docker-compose.yml",
+                "example.public.dappnode.eth_0.6.1_linux-amd64.txz"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn requests_are_authenticated_and_scoped_to_the_caller() {
+        // GitHub has rotated its keys since the service loaded them.
+        let jwks = Arc::new(Mutex::new(JWKS.replace("\"test-key\"", "\"old-key\"")));
+        let server =
+            TestServer::start(FakeGitHub::good(), "http://127.0.0.1:9", jwks.clone()).await;
+        *jwks.lock().unwrap() = JWKS.to_owned();
+
+        // The token names the new key, so the service reloads the keys.
+        let (status, body) = error(server.status().send().await.unwrap()).await;
+        assert_eq!((status, body.step), (404, Step::NotFound), "{body:?}");
+
+        let missing = server
+            .client
+            .post(&server.url)
+            .json(&request())
+            .send()
+            .await
+            .unwrap();
+        let (status, body) = error(missing).await;
+        assert_eq!((status, body.step), (401, Step::Authenticate));
+
+        let replayed = token();
+        let first = server.client.get(&server.url).bearer_auth(&replayed);
+        let query = [
+            ("package", PACKAGE),
+            ("tag", "v0.6.1"),
+            ("architecture", "linux/amd64"),
+        ];
+        assert_eq!(first.query(&query).send().await.unwrap().status(), 404);
+        let again = server.client.get(&server.url).bearer_auth(&replayed);
+        let (status, body) = error(again.query(&query).send().await.unwrap()).await;
+        assert_eq!((status, body.step), (401, Step::Authenticate));
+        assert!(body.message.contains("already used"));
+
+        // The token's repository does not own the package.
+        let other_repo = sign(&claims());
+        let denied = server
+            .client
+            .post(&server.url)
+            .bearer_auth(other_repo)
+            .json(&request());
+        let (status, body) = error(denied.send().await.unwrap()).await;
+        assert_eq!(
+            (status, body.step, body.operator_action),
+            (403, Step::Authorize, true)
+        );
+
+        // The repository comes from the token, never from the body.
+        let mut body: Value = serde_json::to_value(request()).unwrap();
+        body["repository"] = "other/repo".into();
+        let extra = server
+            .client
+            .post(&server.url)
+            .bearer_auth(token())
+            .json(&body);
+        let (status, body) = error(extra.send().await.unwrap()).await;
+        assert_eq!((status, body.step), (400, Step::Verify));
+        assert!(body.message.contains("repository"), "{}", body.message);
+
+        // Nothing else is served.
+        let base = server.url.trim_end_matches(PINS_PATH);
+        for path in ["/", "/api/v0/pin/ls", "/v1/pins/x"] {
+            let response = server
+                .client
+                .post(format!("{base}{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 404, "{path}");
+        }
+        let delete = server
+            .client
+            .delete(&server.url)
+            .bearer_auth(token())
+            .send();
+        assert_eq!(delete.await.unwrap().status(), 405);
+    }
+}

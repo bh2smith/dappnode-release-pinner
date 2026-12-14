@@ -22,7 +22,7 @@ Unknown fields are rejected. On success the service answers `200` with:
 }
 ```
 
-An identical retry returns the same body.
+An identical retry returns the same body. Requests for the same repository, package, tag and architecture run one at a time, so concurrent retries wait for the first and reuse its pin. A pin continues when its caller disconnects, so a retry after a lost response finds it.
 
 ## Read status
 
@@ -38,19 +38,19 @@ Every failure returns this body with a non-2xx status:
 { "step": "verify", "message": "avatar.png: SHA-256 does not match GitHub", "operator_action": true }
 ```
 
-| `step` | Meaning | `operator_action` |
-|---|---|---|
-| `authenticate` | The token is missing, invalid, expired or replayed. | false |
-| `authorize` | The token's identity may not pin this package, tag or architecture. | true |
-| `fetch` | GitHub could not provide the release or an asset. | false |
-| `verify` | The release does not match the request, or a file fails verification. This includes changed assets under an already pinned tag. | true |
-| `capacity` | A storage limit, the free-space reserve or the concurrency cap was hit. | true |
-| `pin` | Importing or pinning in IPFS failed. | false |
-| `record` | Saving the pin record failed. | false |
-| `not_found` | A status read found no record for the caller's release. | false |
+| `step` | Status | Meaning | `operator_action` |
+|---|---|---|---|
+| `authenticate` | 401 | The token is missing, invalid, expired or replayed. | false |
+| `authorize` | 403 | The token's identity may not pin this package, tag or architecture. | true |
+| `fetch` | 502 | GitHub could not provide the release or an asset. | false |
+| `verify` | 422 | The release does not match the request, or a file fails verification. This includes changed assets under an already pinned tag. A malformed request body or query also fails here, with status 400. | true |
+| `capacity` | 503 | A storage limit, the free-space reserve or the concurrency cap was hit. | true |
+| `pin` | 502 | Importing or pinning in IPFS failed. | false |
+| `record` | 500 | Saving the pin record failed. | false |
+| `not_found` | 404 | A status read found no record for the caller's release. | false |
 
-When `operator_action` is true, retrying the same request fails again until someone changes the release, the configuration or the node.
+When `operator_action` is true, retrying the same request fails again until someone changes the release, the configuration or the node. The service itself retries `fetch`, `pin` and `record` failures three times, after 1, 2 and 4 seconds, before it answers. After a failed import it first checks whether Kubo pinned the expected CID anyway.
 
 ## Configuration
 
-The service reads one YAML file. [`service/config.example.yaml`](../service/config.example.yaml) documents every field. Run `release-pinner-service <path>` to check a file; the service refuses to start on any invalid rule, unknown field, pull request event or unsafe file name. Patterns must match the whole value.
+The service reads one YAML file. [`service/config.example.yaml`](../service/config.example.yaml) documents every field. Run `release-pinner-service --check <path>` to check a file; the service refuses to start on any invalid rule, unknown field, pull request event or unsafe file name. Patterns must match the whole value.
