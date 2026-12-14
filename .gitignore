@@ -6,3 +6,5 @@ target/
 dist/
 .DS_Store
 !action/dist/
+# Throwaway keys that sign test tokens only.
+!service/testdata/*.pem
