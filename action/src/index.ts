@@ -1,3 +1,3 @@
-import * as core from "@actions/core";
+import { run } from "./main.js";
 
-core.setFailed("dappnode-release-pinner: the Action is not implemented yet");
+void run();
