@@ -1,0 +1,5 @@
+name: Dappnode Release Pinner
+description: Request an IPFS pin for one published GitHub release of a Dappnode package.
+runs:
+  using: node24
+  main: dist/index.cjs
