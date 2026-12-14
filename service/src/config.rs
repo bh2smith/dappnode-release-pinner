@@ -32,6 +32,10 @@ pub struct ServiceConfig {
     pub free_space_reserve_bytes: u64,
     /// The most pins in progress at once.
     pub max_concurrent_pins: usize,
+    /// Kubo's RPC API on the internal Docker network.
+    pub kubo_api_url: String,
+    /// Absolute path of the SQLite database that holds pin records.
+    pub database_path: PathBuf,
 }
 
 /// Who may pin a package, and what a valid release of it contains.
@@ -165,6 +169,13 @@ impl ServiceConfig {
         if self.max_concurrent_pins == 0 {
             return Err("max_concurrent_pins must be at least 1".into());
         }
+        if !(self.kubo_api_url.starts_with("http://") || self.kubo_api_url.starts_with("https://"))
+        {
+            return Err("kubo_api_url must be an http:// or https:// URL".into());
+        }
+        if !self.database_path.is_absolute() {
+            return Err("database_path must be an absolute path".into());
+        }
         Ok(())
     }
 }
@@ -219,8 +230,11 @@ impl PackageRule {
                 return Err(format!("architecture {arch:?} is invalid or repeated"));
             }
         }
-        if self.files.is_empty() {
-            return Err("files is empty".into());
+        if !self.files.iter().any(|f| f == crate::fetch::MANIFEST) {
+            return Err(format!(
+                "files must include {}, which is checked against the request",
+                crate::fetch::MANIFEST
+            ));
         }
         // Check names as they will appear, so placeholders cannot hide an
         // unsafe or colliding name.
@@ -251,7 +265,7 @@ impl PackageRule {
 
 /// A single path segment of letters, digits, `.`, `_` and `-` that does not
 /// start with a dot. Braces are not allowed, so unknown placeholders fail.
-fn is_safe_name(name: &str) -> bool {
+pub(crate) fn is_safe_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 255
         && !name.starts_with('.')
@@ -322,6 +336,10 @@ mod tests {
         assert!(error("- avatar.png", "- .env").contains("safe"));
         assert!(error("- avatar.png", "- avatar_{tag}.png").contains("safe"));
         assert!(error("- avatar.png", "- docker-compose.yml").contains("twice"));
+        assert!(
+            error("- dappnode_package.json", "- dappnode_package.yml")
+                .contains("dappnode_package.json")
+        );
     }
 
     #[test]

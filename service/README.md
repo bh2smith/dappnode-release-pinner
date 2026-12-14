@@ -23,3 +23,5 @@ cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
+
+The pinning tests start a real offline Kubo daemon. Put `ipfs` on `PATH` or set `KUBO_BIN`; CI installs the version in `.github/workflows/ci.yml`.

@@ -9,6 +9,9 @@ service:
   staging_dir: /var/lib/release-pinner/staging
   free_space_reserve_bytes: 10737418240 # 10 GiB
   max_concurrent_pins: 1
+  # Kubo's RPC API on the internal Docker network. Never expose it elsewhere.
+  kubo_api_url: http://ipfs.dappnode:5001
+  database_path: /var/lib/release-pinner/pins.sqlite
 
 packages:
   - name: example.public.dappnode.eth
@@ -21,6 +24,7 @@ packages:
     events: [release, workflow_dispatch]
     tag_pattern: 'v\d+\.\d+\.\d+'
     architectures: [linux/amd64]
+    # The exact release file set. It must include dappnode_package.json.
     files:
       - dappnode_package.json
       - docker-compose.yml

@@ -23,6 +23,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: service
+      - name: Install Kubo for the pinning tests
+        env:
+          KUBO: v0.43.2
+          SHA512: ff9c6ad1220d1eab0eb77b891c02ef986199a730f4ee0b801fc71713c47a799fa98f25d591f628d79427abc26cf7391d78e38ac5424df031b58833436c7eae94
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/kubo.tgz" "https://github.com/ipfs/kubo/releases/download/$KUBO/kubo_${KUBO}_linux-amd64.tar.gz"
+          echo "$SHA512  $RUNNER_TEMP/kubo.tgz" | sha512sum -c
+          tar -xzf "$RUNNER_TEMP/kubo.tgz" -C "$RUNNER_TEMP"
+          echo "KUBO_BIN=$RUNNER_TEMP/kubo/ipfs" >> "$GITHUB_ENV"
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
