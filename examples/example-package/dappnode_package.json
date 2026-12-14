@@ -1,0 +1,11 @@
+{
+  "name": "example.public.dappnode.eth",
+  "version": "0.1.0",
+  "shortDescription": "Disposable package for testing the release pinner",
+  "description": "A throwaway Dappnode package that serves one static page. It exists only to test publishing and pinning a release; do not install it on a node you care about.",
+  "type": "service",
+  "architectures": ["linux/amd64"],
+  "author": "Example Maintainer",
+  "categories": ["Developer tools"],
+  "license": "MIT"
+}

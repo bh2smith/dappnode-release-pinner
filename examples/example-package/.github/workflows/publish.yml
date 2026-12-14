@@ -1,0 +1,66 @@
+# Builds the release files when a maintainer pushes a version tag and
+# publishes them with GitHub-generated release notes.
+#
+# It publishes with a GitHub App token because a release published with
+# GITHUB_TOKEN starts no other workflow, and release.yml must run on the
+# release event.
+
+name: Publish
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE: example.public.dappnode.eth
+  ARCHITECTURE: linux/amd64
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Check the tag matches the package
+        run: |
+          version=$(jq -r .version dappnode_package.json)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match manifest version $version"
+            exit 1
+          fi
+          if [ "$(jq -r .name dappnode_package.json)" != "$PACKAGE" ]; then
+            echo "::error::Manifest name is not $PACKAGE"
+            exit 1
+          fi
+          grep -qF "image: $PACKAGE:$version" docker-compose.yml || {
+            echo "::error::docker-compose.yml must use image $PACKAGE:$version"
+            exit 1
+          }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build the release files
+        run: |
+          image="$PACKAGE:$VERSION"
+          docker build --platform "$ARCHITECTURE" --tag "$image" .
+          mkdir release
+          cp dappnode_package.json docker-compose.yml avatar.png release/
+          docker save "$image" | xz -T0 > "release/${PACKAGE}_${VERSION}_${ARCHITECTURE//\//-}.txz"
+          ls -l release
+
+      # A GitHub App installed only on this repository, with Contents: write.
+      - name: Get a release token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
