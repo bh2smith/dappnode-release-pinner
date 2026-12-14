@@ -1,0 +1,61 @@
+# Asks the pinning service to pin a release once it is published. The
+# service's package rule names this file, so keep its path.
+#
+# A failed pin never touches the published release. To retry, rerun the
+# failed job, or run this workflow by hand from main with the exact tag.
+
+name: Pin release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Exact tag of an already published release to pin, such as v0.1.0
+        required: true
+
+permissions: {}
+
+jobs:
+  pin:
+    runs-on: ubuntu-latest
+    # Protect this environment with required reviewers. It holds the
+    # PINNER_URL and PINNER_AUDIENCE variables.
+    environment: ipfs-pin
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Takes the release from the event, or looks up the exact tag on a
+      # manual run. It never checks out or runs repository code.
+      - name: Find the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Not a release tag: $TAG"
+            exit 1
+          fi
+          if [ -z "$RELEASE_ID" ]; then
+            RELEASE_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .id)
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
+
+      # Connect to the service here, through Tailscale or WireGuard, with
+      # access limited to the service port. See docs/design.md.
+
+      - name: Pin the release
+        uses: bh2smith/dappnode-release-pinner/action@v1
+        with:
+          release-id: ${{ steps.release.outputs.id }}
+          tag: ${{ steps.release.outputs.tag }}
+          package: example.public.dappnode.eth
+          architecture: linux/amd64
+          service-url: ${{ vars.PINNER_URL }}
+          audience: ${{ vars.PINNER_AUDIENCE }}
