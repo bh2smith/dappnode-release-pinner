@@ -47,8 +47,62 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
 
-      # Connect to the service here, through Tailscale or WireGuard, with
-      # access limited to the service port. See docs/design.md.
+      # Reach the service through one transport, limited to its HTTPS port.
+      # Set the environment variable PINNER_TRANSPORT to tailscale or
+      # wireguard. See transport/README.md in the pinner's repository.
+
+      # Joins the tailnet as an ephemeral tag:ci node. The access policy lets
+      # tag:ci reach only tcp:8443 on the pinner.
+      - name: Join the tailnet
+        if: vars.PINNER_TRANSPORT == 'tailscale'
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      # Makes a WireGuard key pair for this job only. The gateway admits its
+      # public key with a GitHub OIDC token, and the tunnel routes only the
+      # service's address. The gateway's firewall allows only its HTTPS port.
+      - name: Open a WireGuard tunnel
+        if: vars.PINNER_TRANSPORT == 'wireguard'
+        env:
+          GATEWAY: ${{ vars.PINNER_WG_GATEWAY }}
+          AUDIENCE: ${{ vars.PINNER_WG_AUDIENCE }}
+          CA: ${{ vars.PINNER_WG_CA }}
+        run: |
+          set -euo pipefail
+          command -v wg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq wireguard-tools >/dev/null; }
+          umask 077
+          dir="$RUNNER_TEMP/pinner-wg"
+          mkdir -p "$dir"
+          printf '%s\n' "$CA" > "$dir/ca.pem"
+          key=$(wg genkey)
+          token=$(curl -sSf -G -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --data-urlencode "audience=$AUDIENCE" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
+          echo "::add-mask::$token"
+          if ! peer=$(curl -sS --fail-with-body --cacert "$dir/ca.pem" \
+            -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            --data "{\"public_key\":\"$(printf '%s' "$key" | wg pubkey)\"}" "https://$GATEWAY/v1/peers"); then
+            echo "::error::The WireGuard gateway refused this job: $peer"
+            exit 1
+          fi
+          echo "::add-mask::$(jq -r .revoke_token <<< "$peer")"
+          printf '%s\n' "$peer" > "$dir/peer.json"
+          cat > "$dir/pinner.conf" <<EOF
+          [Interface]
+          PrivateKey = $key
+          Address = $(jq -r .address <<< "$peer")
+
+          [Peer]
+          PublicKey = $(jq -r .server_public_key <<< "$peer")
+          Endpoint = $(jq -r .endpoint <<< "$peer")
+          AllowedIPs = $(jq -r .allowed_ips <<< "$peer")
+          PersistentKeepalive = 25
+          EOF
+          sudo wg-quick up "$dir/pinner.conf"
+          # The Action trusts the gateway's private CA, and only for this job.
+          echo "NODE_EXTRA_CA_CERTS=$dir/ca.pem" >> "$GITHUB_ENV"
 
       - name: Pin the release
         uses: bh2smith/dappnode-release-pinner/action@v1
@@ -59,3 +113,18 @@ jobs:
           architecture: linux/amd64
           service-url: ${{ vars.PINNER_URL }}
           audience: ${{ vars.PINNER_AUDIENCE }}
+
+      # Removes this job's peer from the gateway, even when the pin failed.
+      # A peer the job never removes expires on the gateway by itself.
+      - name: Close the WireGuard tunnel
+        if: always() && vars.PINNER_TRANSPORT == 'wireguard'
+        env:
+          GATEWAY: ${{ vars.PINNER_WG_GATEWAY }}
+        run: |
+          dir="$RUNNER_TEMP/pinner-wg"
+          if [ -f "$dir/pinner.conf" ]; then sudo wg-quick down "$dir/pinner.conf" || true; fi
+          if [ -s "$dir/peer.json" ]; then
+            curl -sS --fail-with-body --cacert "$dir/ca.pem" -X DELETE \
+              -H "Authorization: Bearer $(jq -r .revoke_token "$dir/peer.json")" "https://$GATEWAY/v1/peers"
+          fi
+          rm -rf "$dir"

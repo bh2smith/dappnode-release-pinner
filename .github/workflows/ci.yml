@@ -57,3 +57,24 @@ jobs:
       - run: npm run build
       - name: Check that dist matches the source
         run: git diff --exit-code -- dist || (echo "::error::action/dist is out of date. Run npm run build in action/ and commit dist." && exit 1)
+
+  wireguard:
+    name: WireGuard transport
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: service
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Build the service
+        working-directory: service
+        run: cargo build --locked
+      # Runs the gateway, the real service and Kubo on a private Docker
+      # network, and the example workflow's steps and the Action through the
+      # tunnel.
+      - name: Test the gateway end to end
+        run: transport/wireguard/test.sh service/target/debug/release-pinner-service

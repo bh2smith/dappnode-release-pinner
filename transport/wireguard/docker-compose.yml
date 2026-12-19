@@ -1,0 +1,35 @@
+# Runs the WireGuard gateway next to the pin service on Dappnode's network.
+# Replace every placeholder; see ../README.md.
+services:
+  gateway:
+    build: .
+    image: release-pinner-wireguard:0.1.0
+    container_name: release-pinner-wireguard
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: "0"
+    environment:
+      # The name or address CI reaches this host at, such as your Dappnode's
+      # dynamic DNS name. The TLS certificate covers it.
+      PUBLIC_HOST: pinner-gateway.example.invalid
+      # Unique to this gateway, and not the pin service's own audience.
+      AUDIENCE: https://pinner.example.invalid/wireguard
+      # Comma-separated. Find one with: gh api repos/OWNER/NAME --jq .id
+      ALLOWED_REPOSITORY_IDS: "123456789"
+      ENVIRONMENT: ipfs-pin
+      WORKFLOW: .github/workflows/release.yml
+      SERVICE_UPSTREAM: release-pinner.public.dappnode:8080
+      # Longer than the pin job's timeout-minutes.
+      PEER_TTL: "2400"
+    ports:
+      - "51821:51821/udp"
+      - "51821:51821/tcp"
+    volumes:
+      - ca:/data
+    networks: [dncore_network]
+volumes:
+  ca: {}
+networks:
+  dncore_network:
+    external: true
