@@ -89,7 +89,8 @@ jobs:
           fi
           echo "::add-mask::$(jq -r .revoke_token <<< "$peer")"
           printf '%s\n' "$peer" > "$dir/peer.json"
-          cat > "$dir/pinner.conf" <<EOF
+          # Ubuntu's AppArmor profile lets wg-quick read only /etc/wireguard.
+          sudo install -D -m 600 /dev/stdin /etc/wireguard/pinner.conf <<EOF
           [Interface]
           PrivateKey = $key
           Address = $(jq -r .address <<< "$peer")
@@ -100,7 +101,7 @@ jobs:
           AllowedIPs = $(jq -r .allowed_ips <<< "$peer")
           PersistentKeepalive = 25
           EOF
-          sudo wg-quick up "$dir/pinner.conf"
+          sudo wg-quick up pinner
           # The Action trusts the gateway's private CA, and only for this job.
           echo "NODE_EXTRA_CA_CERTS=$dir/ca.pem" >> "$GITHUB_ENV"
 
@@ -122,7 +123,8 @@ jobs:
           GATEWAY: ${{ vars.PINNER_WG_GATEWAY }}
         run: |
           dir="$RUNNER_TEMP/pinner-wg"
-          if [ -f "$dir/pinner.conf" ]; then sudo wg-quick down "$dir/pinner.conf" || true; fi
+          sudo wg-quick down pinner 2>/dev/null || true
+          sudo rm -f /etc/wireguard/pinner.conf
           if [ -s "$dir/peer.json" ]; then
             curl -sS --fail-with-body --cacert "$dir/ca.pem" -X DELETE \
               -H "Authorization: Bearer $(jq -r .revoke_token "$dir/peer.json")" "https://$GATEWAY/v1/peers"

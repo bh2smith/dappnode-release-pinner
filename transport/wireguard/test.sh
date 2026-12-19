@@ -31,7 +31,8 @@ cleanup() {
   docker rm -f gateway pinner kubo jwks oidc >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   sudo ip netns del ci 2>/dev/null || true
-  [ -f "${RUNNER_TEMP:-}/pinner-wg/pinner.conf" ] && sudo wg-quick down "$RUNNER_TEMP/pinner-wg/pinner.conf" 2>/dev/null || true
+  sudo wg-quick down pinner 2>/dev/null || true
+  sudo rm -f /etc/wireguard/pinner.conf /etc/wireguard/wgci-test.key
   rm -rf "$work"
   exit "$status"
 }
@@ -146,7 +147,9 @@ tunnel_ip=${tunnel_ip%/32}
 sudo ip netns add ci
 sudo ip -n ci link set lo up
 sudo ip link add wgci type wireguard
-printf '%s\n' "$key" | sudo wg set wgci private-key /dev/stdin peer "$(field server_public_key)" \
+# Ubuntu's AppArmor profile lets wg read keys only under /etc/wireguard.
+sudo install -D -m 600 /dev/stdin /etc/wireguard/wgci-test.key <<< "$key"
+sudo wg set wgci private-key /etc/wireguard/wgci-test.key peer "$(field server_public_key)" \
   endpoint "$(field endpoint)" allowed-ips "$tunnel_ip/32" persistent-keepalive 5
 sudo ip link set wgci netns ci
 sudo ip -n ci address add "$address" dev wgci
@@ -214,7 +217,8 @@ pass "the Action reaches the service over the tunnel with the gateway's CA"
 
 GATEWAY="$gateway:51821" bash -eo pipefail "$work/close.sh"
 [ -z "$(peers)" ] || fail "the example's close step left its peer on the gateway"
-[ ! -e "$RUNNER_TEMP/pinner-wg" ] || fail "the close step left its files"
+[ ! -e "$RUNNER_TEMP/pinner-wg" ] && ! sudo test -e /etc/wireguard/pinner.conf || fail "the close step left its files"
+ip link show pinner >/dev/null 2>&1 && fail "the close step left the interface up"
 pass "the example workflow closes its tunnel and revokes its peer"
 
 echo "All WireGuard transport checks passed."
