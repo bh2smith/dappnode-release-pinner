@@ -41,7 +41,7 @@ The service exposes only pin requests and scoped status reads. The raw IPFS admi
 - Matches release ID, tag, manifest package, version and architecture.
 - Requires the configured file set and rejects missing, extra, duplicate or unsafe names.
 - Streams to bounded staging and compares each size and SHA-256 with GitHub's asset metadata. Missing or mismatched digests fail closed.
-- Enforces per-file, per-bundle and per-package storage limits, a free-space reserve and a concurrency cap, before and during transfer. Cleans staging on failure. At capacity it refuses new pins and leaves existing ones for operator review.
+- Enforces per-file, per-bundle and per-package storage limits, a free-space reserve and a concurrency cap, before and during transfer. Cleans staging on failure. At capacity it refuses new pins and leaves existing ones for operator review. Kubo's own `Datastore.StorageMax` only triggers garbage collection and is often exceeded on Dappnode nodes, so it produces a warning, not a refusal.
 - Imports verified files at the directory root with stable names and fixed import settings, pins the directory recursively, checks contents and pin status, and persists the CID and digest list before returning success.
 
 ## A failed pin leaves the release published

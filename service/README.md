@@ -28,6 +28,16 @@ Before it is packaged for Dappnode, the service runs as a single binary with one
 
    - Serve HTTPS directly. On Tailscale, `tailscale cert <machine>.<tailnet>.ts.net` writes a certificate and key; set `tls.certificate_path` and `tls.private_key_path` to them, and `listen` to the machine's Tailscale address with a port such as `100.x.y.z:8443`. The service URL is then `https://<machine>.<tailnet>.ts.net:8443`.
    - Put a TLS proxy in front. Remove the `tls` section, set `listen: 127.0.0.1:8080`, and run `tailscale serve --bg --https=8443 http://127.0.0.1:8080`, or the WireGuard host's own proxy.
+   - On Dappnode, Tailscale usually runs as the Tailscale package, in its own container on `dncore_network`, not on the host. Its container is then the tailnet machine, and the access policy must grant `tcp:8443` on that machine's address. Remove the `tls` section and set `listen` to the host's address on that network, which `docker network inspect dncore_network -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}'` prints, such as `172.33.0.1:8080`. Check that the Tailscale container reaches the service, then forward HTTPS to it:
+
+     ```sh
+     TS=DAppNodePackage-tailscale.tailscale.dnp.dappnode.eth
+     docker exec $TS wget -S -O- 'http://172.33.0.1:8080/v1/pins?package=x&tag=v1&architecture=linux/amd64'
+     # expect 401 Unauthorized
+     docker exec $TS tailscale serve --bg --https=8443 http://172.33.0.1:8080
+     ```
+
+     The service URL is `https://<tailscale machine>.<tailnet>.ts.net:8443`. The service then also listens to the other containers on `dncore_network`; every request still needs a valid GitHub token. Turn the forwarding off with `docker exec $TS tailscale serve --https=8443 off`.
 
 4. Check the file, then start the service:
 
@@ -48,6 +58,8 @@ Before it is packaged for Dappnode, the service runs as a single binary with one
    Then rerun the release workflow's pin job with `service-url` set to the service URL.
 
 Records and used token IDs live in the SQLite file at `database_path`; keep it across restarts. Stopping the service never removes pins.
+
+The service does not treat Kubo's `Datastore.StorageMax` as a limit, because Kubo itself only uses it to decide when to collect garbage, and Dappnode nodes often hold more than its 10 GB default. It logs a warning when a pin goes past it. The free-space reserve and the per-package limits are what bound the space pins use. To see what the node holds, run `docker exec DAppNodeCore-ipfs.dnp.dappnode.eth ipfs repo stat --human`; `ipfs repo gc` removes cached blocks that nothing pins.
 
 ## Layout
 

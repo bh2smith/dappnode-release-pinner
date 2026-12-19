@@ -44,7 +44,7 @@ Every failure returns this body with a non-2xx status:
 | `authorize` | 403 | The token's identity may not pin this package, tag or architecture. | true |
 | `fetch` | 502 | GitHub could not provide the release or an asset. | false |
 | `verify` | 422 | The release does not match the request, or a file fails verification. This includes changed assets under an already pinned tag. A malformed request body or query also fails here, with status 400. | true |
-| `capacity` | 503 | A storage limit, the free-space reserve or the concurrency cap was hit. | true |
+| `capacity` | 503 | A configured storage limit, the free-space reserve or the concurrency cap was hit. | true |
 | `pin` | 502 | Importing or pinning in IPFS failed. | false |
 | `record` | 500 | Saving the pin record failed. | false |
 | `not_found` | 404 | A status read found no record for the caller's release. | false |
