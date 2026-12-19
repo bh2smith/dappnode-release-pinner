@@ -1,0 +1,19 @@
+{
+  "name": "release-pinner.public.dappnode.eth",
+  "version": "0.1.0",
+  "shortDescription": "Pins verified GitHub releases of Dappnode packages to this node's IPFS",
+  "description": "A restricted service that lets approved GitHub release workflows pin their published Dappnode package releases to this node's IPFS node. It verifies each request's GitHub OIDC token against your package rules, downloads the release from GitHub, checks every file's size and SHA-256, and pins it with the settings the Dappnode installer accepts.\n\nIt serves only its pin API, as plain HTTP on port 8080 inside Dappnode's network, and publishes no ports. Expose it to CI through the Tailscale package's `tailscale serve`, which adds HTTPS. Upload the YAML configuration during installation or later in the File Manager; the package README explains both.",
+  "type": "service",
+  "architectures": ["linux/amd64"],
+  "author": "Benjamin Smith (https://github.com/bh2smith)",
+  "license": "MIT",
+  "categories": ["Developer tools"],
+  "links": {
+    "homepage": "https://github.com/bh2smith/dappnode-release-pinner/tree/main/package#readme"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bh2smith/dappnode-release-pinner.git",
+    "directory": "package"
+  }
+}

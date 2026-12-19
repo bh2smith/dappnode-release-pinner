@@ -1,0 +1,14 @@
+version: "2"
+fields:
+  - id: config
+    target:
+      type: fileUpload
+      path: /etc/release-pinner/config.yaml
+    title: Configuration file
+    description: >-
+      The service's YAML configuration with your package rules. Start from
+      [the example](https://github.com/bh2smith/dappnode-release-pinner/blob/main/service/config.example.yaml)
+      and change its `service` section as
+      [the package README](https://github.com/bh2smith/dappnode-release-pinner/tree/main/package#readme)
+      shows. You can also skip this and upload it later in the package's File
+      Manager to `/etc/release-pinner/config.yaml`.
