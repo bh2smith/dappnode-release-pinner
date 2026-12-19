@@ -76,7 +76,7 @@ docker exec gateway cat /data/ca.pem > "$work/ca.pem"
 [ "$(docker exec gateway cat /proc/sys/net/ipv4/ip_forward)" = 0 ] || fail "forwarding is on in the gateway"
 
 # A GitHub-like OIDC token signed with the test key. The argument overrides claims.
-cat > "$work/token.py" <<'EOF'
+cat > "$work/make_token.py" <<'EOF'
 import json, sys, time, uuid, jwt
 now = int(time.time())
 claims = {
@@ -92,8 +92,8 @@ claims.update(json.loads(sys.argv[1]))
 print(jwt.encode(claims, open("/t/oidc-test-key.pem").read(), algorithm="RS256", headers={"kid": "test-key"}))
 EOF
 token() {
-  docker run --rm -v "$repo/service/testdata:/t:ro" -v "$work/token.py:/token.py:ro" \
-    --entrypoint python3 "$image" /token.py "${1:-"{}"}"
+  docker run --rm -v "$repo/service/testdata:/t:ro" -v "$work/make_token.py:/scripts/make_token.py:ro" \
+    --entrypoint python3 "$image" /scripts/make_token.py "${1:-"{}"}"
 }
 # enroll TOKEN BODY prints the status and leaves the answer in $work/out.
 enroll() {
