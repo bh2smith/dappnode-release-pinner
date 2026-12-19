@@ -47,6 +47,20 @@ pub const IMPORT_OPTIONS: &[(&str, &str)] = &[
     ("progress", "true"),
 ];
 
+/// The oldest Kubo release, as (major, minor), that the import settings are
+/// tested with. Kubo ignores add options it does not know, so an older node
+/// could import with other settings and give CIDs the installer cannot use.
+pub const MIN_KUBO_VERSION: (u64, u64) = (0, 43);
+
+/// Whether a Kubo version such as `0.43.1` is at least [`MIN_KUBO_VERSION`].
+pub fn is_supported_kubo(version: &str) -> bool {
+    let mut parts = version.split(['.', '-']).map(str::parse::<u64>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= MIN_KUBO_VERSION,
+        _ => false,
+    }
+}
+
 /// The waits between attempts at a step that may succeed on retry:
 /// fetching, pinning and recording. Other failures are final.
 const RETRY_DELAYS: [Duration; 3] = [
@@ -77,6 +91,12 @@ fn record_error(message: impl Into<String>) -> ErrorResponse {
 struct RepoStat {
     repo_size: u64,
     storage_max: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct KuboVersion {
+    version: String,
 }
 
 #[derive(Deserialize)]
@@ -162,6 +182,13 @@ impl Kubo {
             return Err(format!("{command}: {}", kubo_message(&body)));
         }
         serde_json::from_slice(&body).map_err(|e| format!("{command}: unexpected answer: {e}"))
+    }
+
+    /// The node's Kubo version, such as `0.43.1`.
+    pub async fn version(&self) -> Result<String, String> {
+        self.rpc::<KuboVersion>("version", &[])
+            .await
+            .map(|v| v.version)
     }
 
     /// Warns when a release takes Kubo's repository past its
@@ -1225,6 +1252,16 @@ pub(crate) mod tests {
             daemon.recursive_pins().await,
             std::slice::from_ref(&first.cid)
         );
+    }
+
+    #[test]
+    fn only_kubo_0_43_and_later_is_supported() {
+        for version in ["0.43.0", "0.43.1", "0.43.0-rc1", "0.100.0", "1.0.0"] {
+            assert!(is_supported_kubo(version), "{version}");
+        }
+        for version in ["0.42.9", "0.9.0", "0.4", "0", "", "v0.43.1"] {
+            assert!(!is_supported_kubo(version), "{version}");
+        }
     }
 
     #[test]
