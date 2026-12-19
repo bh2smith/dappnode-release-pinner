@@ -29,16 +29,33 @@ service:
 
 The free-space reserve applies to the disk that holds Docker's volumes.
 
-## 2. Add the package to the node's IPFS
+## 2. Build the package and add it to the node's IPFS
 
-Nothing is published, so you put the release on your own node first. Pick one way to get the release directory:
+Nothing is published, so you build the release and upload it to your own node's IPFS with the Dappnode SDK. You need a machine with Docker and Node.js 22.13 or later that reaches the node's IPFS API at `ipfs.dappnode:5001`, such as over the Dappnode VPN.
 
-- **From CI:** every CI run builds the package and keeps the release for 14 days as the artifact `release-pinner-dappnode-package`. Download it with `gh run download <run-id> -R bh2smith/dappnode-release-pinner -n release-pinner-dappnode-package -D release-pinner`.
-- **Build it yourself** on a linux/amd64 machine with Docker and Node.js 22.13 or later. Run `npx @dappnode/dappnodesdk@0.3.57 build --skip_upload` in this directory. The release is written to `build_release-pinner.public.dappnode.eth_0.1.0/`.
-
-Copy the release directory to the Dappnode host as `release-pinner`, then add it with the import settings the installer accepts:
+First check that the node's IPFS imports the way the installer needs. The SDK sends no import options, so Kubo uses its own `Import` settings. The installer accepts only CIDv0 without raw leaves, which is what Kubo does when `Import.CidVersion` and `Import.UnixFSRawLeaves` are unset (`null`) or set to `0` and `false`:
 
 ```sh
+docker exec DAppNodeCore-ipfs.dnp.dappnode.eth ipfs config Import
+```
+
+Then build and upload from this directory:
+
+```sh
+cd package
+npx @dappnode/dappnodesdk@0.3.57 build --provider http://ipfs.dappnode:5001
+```
+
+The SDK builds the image, saves the release to `build_release-pinner.public.dappnode.eth_0.1.0/`, uploads that directory to the node, which pins it, and prints the release hash and installer link, such as `http://my.dappnode/installer/public/%2Fipfs%2FQm...`. The hash must start with `Qm`. One starting with `bafy` means the node imports CIDv1, and the installer will reject the release; fix the node's `Import` settings and upload again.
+
+On an Apple Silicon Mac, Docker builds the linux/amd64 image under emulation. The Rust build then takes much longer than the 10 minutes it takes in CI.
+
+### Fallback: the CI release
+
+Every CI run also builds the release and keeps it for 14 days as the artifact `release-pinner-dappnode-package`. Download it on the Dappnode host and add it inside the IPFS container with the installer's settings:
+
+```sh
+gh run download <run-id> -R bh2smith/dappnode-release-pinner -n release-pinner-dappnode-package -D release-pinner
 IPFS=DAppNodeCore-ipfs.dnp.dappnode.eth
 docker cp release-pinner $IPFS:/tmp/release-pinner
 docker exec $IPFS ipfs add -r -Q --cid-version=0 --raw-leaves=false /tmp/release-pinner
@@ -48,7 +65,7 @@ docker exec -u 0 $IPFS rm -rf /tmp/release-pinner
 
 ## 3. Install it
 
-Open `http://my.dappnode/installer/public/%2Fipfs%2F<CID>`. The installer shows `release-pinner` 0.1.0. Its setup step asks for the configuration file; upload `config.yaml` there, or skip the step and upload the file later. Accept the warning about an unverified package, then install.
+Open the installer link the SDK printed, or `http://my.dappnode/installer/public/%2Fipfs%2F<CID>`. The installer shows `release-pinner` 0.1.0. Its setup step asks for the configuration file; upload `config.yaml` there, or skip the step and upload the file later. Accept the warning about an unverified package, then install.
 
 Without a configuration, the service waits. It logs `waiting for /etc/release-pinner/config.yaml` once a minute until the file appears.
 
@@ -100,6 +117,6 @@ docker exec -u 0 $C chown pinner:pinner /var/lib/release-pinner/pins.sqlite
 
 ## Updating and removing
 
-To update the package, change `version` in `dappnode_package.json` and the `image` tag in `docker-compose.yml`. Then build and add the new release, and open its installer link. Dappnode keeps the volumes, so the configuration and records stay.
+To update the package, change `version` in `dappnode_package.json` and the `image` tag in `docker-compose.yml`. Then build and upload the new release as in step 2, and open its installer link. Dappnode keeps the volumes, so the configuration and records stay.
 
 Removing the package together with its volumes deletes the configuration and records. Kubo keeps the pins.
