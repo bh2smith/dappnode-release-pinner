@@ -164,23 +164,25 @@ impl Kubo {
         serde_json::from_slice(&body).map_err(|e| format!("{command}: unexpected answer: {e}"))
     }
 
-    /// Refuses a release that would take Kubo's repository past its
-    /// `Datastore.StorageMax`.
-    async fn check_capacity(&self, bytes: u64) -> Result<(), ErrorResponse> {
-        let stat: RepoStat = self
-            .rpc("repo/stat", &[("size-only", "true")])
+    /// Warns when a release takes Kubo's repository past its
+    /// `Datastore.StorageMax`. Kubo itself does not enforce that setting;
+    /// it only triggers garbage collection. Dappnode nodes routinely sit
+    /// above its 10 GB default, so refusing there would block every pin. The
+    /// free-space reserve and the per-package limits bound what pins use.
+    async fn warn_over_storage_max(&self, bytes: u64) {
+        let Ok(stat) = self
+            .rpc::<RepoStat>("repo/stat", &[("size-only", "true")])
             .await
-            .map_err(pin_error)?;
+        else {
+            return;
+        };
         if stat.repo_size.saturating_add(bytes) > stat.storage_max {
-            return Err(ErrorResponse::new(
-                Step::Capacity,
-                format!(
-                    "the IPFS node holds {} of its {} bytes; this release needs {bytes} more",
-                    stat.repo_size, stat.storage_max
-                ),
-            ));
+            eprintln!(
+                "warning: the IPFS node holds {} bytes, over its Datastore.StorageMax of {}; \
+                 pinning {bytes} more anyway",
+                stat.repo_size, stat.storage_max
+            );
         }
-        Ok(())
     }
 
     /// Imports and pins the release, then checks the pin.
@@ -542,7 +544,7 @@ pub async fn pin(
     {
         existing.same_release(&record(existing.cid.clone()))?;
     }
-    with_retries(|| kubo.check_capacity(release.total_bytes())).await?;
+    kubo.warn_over_storage_max(release.total_bytes()).await;
 
     let mut delays = RETRY_DELAYS.iter();
     let cid = loop {
@@ -1046,15 +1048,17 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_full_node_refuses_the_pin_and_keeps_existing_pins() {
-        // The good release is about 3 MB.
+    async fn a_node_over_its_storage_max_still_pins() {
+        // The good release is about 3 MB. Kubo does not enforce StorageMax,
+        // and Dappnode nodes often sit above it, so the pin must go ahead.
         let daemon = Daemon::start("unixfs-v1-2025", Some("2MB"));
         let setup = setup(FakeGitHub::good()).await;
-        let error = setup.pin(&daemon).await.unwrap_err();
-        assert_eq!(error.step, Step::Capacity, "{error:?}");
-        assert!(error.operator_action);
-        assert!(daemon.recursive_pins().await.is_empty());
-        assert!(setup.record().is_none());
+        let response = setup.pin(&daemon).await.unwrap();
+        assert_eq!(
+            daemon.recursive_pins().await,
+            std::slice::from_ref(&response.cid)
+        );
+        assert_eq!(setup.record().unwrap().cid, response.cid);
     }
 
     #[tokio::test]
