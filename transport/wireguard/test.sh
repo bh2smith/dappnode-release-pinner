@@ -13,7 +13,7 @@ set -euo pipefail
 binary=$(realpath "${1:?usage: test.sh SERVICE_BINARY}")
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-work=$(mktemp -d)
+work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/wireguard-test.XXXXXX")
 image=release-pinner-wireguard:test
 net=dncore_test
 subnet=172.30.99.0/24
@@ -143,11 +143,10 @@ tunnel_ip=${tunnel_ip%/32}
 
 # The CI side: a WireGuard interface whose socket stays in this namespace, moved
 # into namespace ci, where the tunnel is the only route.
-printf '%s\n' "$key" > "$work/client.key"
 sudo ip netns add ci
 sudo ip -n ci link set lo up
 sudo ip link add wgci type wireguard
-sudo wg set wgci private-key "$work/client.key" peer "$(field server_public_key)" \
+printf '%s\n' "$key" | sudo wg set wgci private-key /dev/stdin peer "$(field server_public_key)" \
   endpoint "$(field endpoint)" allowed-ips "$tunnel_ip/32" persistent-keepalive 5
 sudo ip link set wgci netns ci
 sudo ip -n ci address add "$address" dev wgci
