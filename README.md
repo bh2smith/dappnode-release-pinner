@@ -10,10 +10,10 @@ A maintainer tags a release by hand, and the project's existing workflow publish
 
 - [`action/`](action/) is the GitHub Action. It sends one pin request for an exact, already published release and returns the CID, IPFS path and installer link. It never resolves "latest", rebuilds assets or runs release code.
 - [`service/`](service/) is the pinning service that runs next to the IPFS node. It authenticates the request with a GitHub OIDC token, fetches the release from GitHub itself, verifies every asset's size and SHA-256 digest, then pins the files as one directory.
-- [`transport/`](transport/) sets up Tailscale or WireGuard so CI reaches only the service's HTTPS port.
 - [`examples/`](examples/) holds a disposable example package and workflow. It contains no real network addresses, credentials or release data.
 - [`docs/design.md`](docs/design.md) describes the security model, transports and failure handling.
 - [`docs/api.md`](docs/api.md) describes the pin API and the service configuration.
+- [`transport/`](transport/) sets up Tailscale or WireGuard so CI reaches only the service's HTTPS port.
 
 A failed pin never affects the published release. Manual upload stays the fallback.
 
