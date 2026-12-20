@@ -286,8 +286,14 @@ fn authorize<'c>(
     let Some(rule) = config.package(package) else {
         return deny(format!("package {package} is not configured"));
     };
-    let repository_id = claims.repository_id.parse::<u64>().ok();
-    if repository_id != Some(rule.repository_id) {
+    let Some(rule_repository_id) = rule.repository_id else {
+        return deny(format!(
+            "package {package}'s repository {} was not resolved to an ID when the service \
+             started, so it may not pin; see the service log",
+            rule.repository.as_deref().unwrap_or_default()
+        ));
+    };
+    if claims.repository_id.parse::<u64>().ok() != Some(rule_repository_id) {
         return deny(format!(
             "repository {repository} (ID {}) may not pin package {package}",
             claims.repository_id
@@ -333,7 +339,7 @@ fn authorize<'c>(
     }
 
     Ok(Caller {
-        repository_id: rule.repository_id,
+        repository_id: rule_repository_id,
         repository: repository.clone(),
         rule,
     })
@@ -404,7 +410,7 @@ pub(crate) mod tests {
 
     use super::*;
 
-    const EXAMPLE: &str = include_str!("../config.example.yaml");
+    const EXPLICIT: &str = include_str!("../testdata/explicit-config.yaml");
     pub(crate) const JWKS: &str = include_str!("../testdata/oidc-test-jwks.json");
     /// A throwaway key that signs test tokens. It has no other use.
     const PRIVATE_KEY: &[u8] = include_bytes!("../testdata/oidc-test-key.pem");
@@ -413,13 +419,13 @@ pub(crate) mod tests {
     const OTHER_PACKAGE: &str = "other.public.dappnode.eth";
     const ARCH: &str = "linux/amd64";
 
-    /// The example rules plus a second package owned by another repository.
+    /// The explicit rules plus a second package owned by another repository.
     fn config() -> Config {
-        let start = EXAMPLE.find("  - name:").unwrap();
-        let other = EXAMPLE[start..]
+        let start = EXPLICIT.find("  - name:").unwrap();
+        let other = EXPLICIT[start..]
             .replace(PACKAGE, OTHER_PACKAGE)
             .replace("repository_id: 123456789", "repository_id: 555");
-        Config::from_yaml(&format!("{EXAMPLE}{other}")).unwrap()
+        Config::from_yaml(&format!("{EXPLICIT}{other}")).unwrap()
     }
 
     fn authenticator() -> Authenticator {
@@ -682,6 +688,19 @@ pub(crate) mod tests {
             "workflow_ref": "owner/renamed/.github/workflows/release.yml@refs/tags/v0.6.1",
         }));
         assert!(check(&authenticator(), &sign(&renamed), PACKAGE, "v0.6.1").is_ok());
+    }
+
+    #[test]
+    fn a_repository_name_that_was_not_resolved_never_pins() {
+        let config = Config::from_yaml(
+            &EXPLICIT.replace("repository_id: 123456789", "repository: owner/example"),
+        )
+        .unwrap();
+        let caller = authenticator().authorize(&config, &sign(&claims()), PACKAGE, "v0.6.1", ARCH);
+        assert!(
+            matches!(&caller, Err(AuthError::Authorize(m)) if m.contains("not resolved")),
+            "{caller:?}"
+        );
     }
 
     #[test]

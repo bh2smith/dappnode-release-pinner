@@ -64,8 +64,9 @@ jobs:
           sleep 2
           docker logs pinner 2>&1 | grep 'waiting for /etc/release-pinner/config.yaml'
 
-          # The Dappnode configuration: plain HTTP on 8080, without tls.
-          sed -e 's/^  listen: .*/  listen: 0.0.0.0:8080/' -e '/^  tls:/,+2d' service/config.example.yaml > "$RUNNER_TEMP/config.yaml"
+          # The example's defaults are the Dappnode configuration: plain HTTP
+          # on 8080, Kubo at ipfs.dappnode and the data volume's paths.
+          cp service/config.example.yaml "$RUNNER_TEMP/config.yaml"
           docker cp "$RUNNER_TEMP/config.yaml" pinner:/etc/release-pinner/config.yaml
           docker exec pinner release-pinner-service --check /etc/release-pinner/config.yaml
           docker restart pinner
@@ -79,7 +80,8 @@ jobs:
 
           # An older Kubo ignores import options it does not know, so the
           # service refuses to start on it.
-          sed -e 's|ipfs.dappnode:5001|kubo-old:5001|' "$RUNNER_TEMP/config.yaml" > "$RUNNER_TEMP/old.yaml"
+          sed -e 's|^service:$|service:\n  kubo_api_url: http://kubo-old:5001|' "$RUNNER_TEMP/config.yaml" > "$RUNNER_TEMP/old.yaml"
+          grep -q 'kubo_api_url: http://kubo-old:5001' "$RUNNER_TEMP/old.yaml"
           if docker run --rm --network dncore_test -v "$RUNNER_TEMP/old.yaml:/etc/release-pinner/config.yaml:ro" "$IMAGE" > "$RUNNER_TEMP/old.log" 2>&1; then
             cat "$RUNNER_TEMP/old.log"; exit 1
           fi

@@ -1,44 +1,57 @@
-# Example configuration for the pinning service. Every value is a placeholder;
-# copy it and replace them with your own.
+# Example configuration for the pinning service. Replace the placeholders with
+# your own values. Everything shown commented out is a default; uncomment a
+# line only to change it.
 
 service:
-  # Where the pin API listens. Bind it to the VPN interface's address to keep
-  # it off other networks.
-  listen: 0.0.0.0:8443
-  # The certificate for HTTPS, such as one from `tailscale cert`. The Action
-  # only talks HTTPS, so leave this out only behind a proxy that adds TLS.
-  tls:
-    certificate_path: /etc/release-pinner/tls/cert.pem
-    private_key_path: /etc/release-pinner/tls/key.pem
   # The OIDC audience the Action requests. Use a value unique to your service.
+  # This is the only required service setting.
   audience: https://pinner.example.invalid
+
+  # The defaults below are the Dappnode package's settings.
+  # Where the pin API listens, over plain HTTP unless tls is set.
+  # listen: 0.0.0.0:8080
+  # The certificate for HTTPS, such as one from `tailscale cert`. The Action
+  # only talks HTTPS, so leave it out only behind a proxy that adds TLS.
+  # tls:
+  #   certificate_path: /etc/release-pinner/tls/cert.pem
+  #   private_key_path: /etc/release-pinner/tls/key.pem
   # The Dappnode installer prefix. The service appends %2Fipfs%2F<CID>.
-  installer_base: http://my.dappnode/installer/public/
-  staging_dir: /var/lib/release-pinner/staging
-  free_space_reserve_bytes: 10737418240 # 10 GiB
-  max_concurrent_pins: 1
+  # installer_base: http://my.dappnode/installer/public/
   # Kubo's RPC API on the internal Docker network. Never expose it elsewhere.
-  kubo_api_url: http://ipfs.dappnode:5001
-  database_path: /var/lib/release-pinner/pins.sqlite
+  # kubo_api_url: http://ipfs.dappnode:5001
+  # staging_dir: /var/lib/release-pinner/staging
+  # database_path: /var/lib/release-pinner/pins.sqlite
+  # free_space_reserve_bytes: 10737418240 # 10 GiB
+  # max_concurrent_pins: 1
 
 packages:
   - name: example.public.dappnode.eth
-    # Find it with: gh api repos/OWNER/NAME --jq .id
-    repository_id: 123456789
+    # The service looks up the repository's ID when it starts, logs it, and
+    # keeps the first ID it saw, so a repository that later takes this name
+    # cannot pin. Or set repository_id instead, which
+    # `gh api repos/OWNER/NAME --jq .id` prints.
+    repository: owner/example
     workflow: .github/workflows/release.yml
-    # Tag refs for release events, main for approved manual reruns.
-    ref_pattern: 'refs/tags/v\d+\.\d+\.\d+|refs/heads/main'
     environment: ipfs-pin
-    events: [release, workflow_dispatch]
-    tag_pattern: 'v\d+\.\d+\.\d+'
-    architectures: [linux/amd64]
-    # The exact release file set. It must include dappnode_package.json.
-    files:
-      - dappnode_package.json
-      - docker-compose.yml
-      - avatar.png
-      - example.public.dappnode.eth_{version}_{architecture}.txz
-    limits:
-      max_file_bytes: 2147483648 # 2 GiB
-      max_bundle_bytes: 2684354560 # 2.5 GiB
-      max_package_bytes: 21474836480 # 20 GiB
+    # By default only jobs on a v1.2.3 tag ref may pin, each only its own tag.
+    # This also lets a manual run from main pin any v1.2.3 tag, as the
+    # example workflow in examples/ allows for reruns. Leave it out to
+    # allow tag refs only.
+    ref_pattern: 'refs/tags/v\d+\.\d+\.\d+|refs/heads/main'
+
+    # The defaults below allow a standard Dappnode release from a v1.2.3 tag.
+    # Pull request events can never be allowed.
+    # events: [push, release, workflow_dispatch]
+    # tag_pattern: 'v\d+\.\d+\.\d+'
+    # architectures: [linux/amd64]
+    # The exact release file set. {name} is the package name, {version} the
+    # manifest's version and {architecture} the architecture with / as -.
+    # files:
+    #   - dappnode_package.json
+    #   - docker-compose.yml
+    #   - avatar.png
+    #   - '{name}_{version}_{architecture}.txz'
+    # limits:
+    #   max_file_bytes: 1073741824 # 1 GiB
+    #   max_bundle_bytes: 1073741824 # 1 GiB
+    #   max_package_bytes: 10737418240 # 10 GiB, all pinned releases together

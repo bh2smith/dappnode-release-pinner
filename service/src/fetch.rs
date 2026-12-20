@@ -347,6 +347,37 @@ impl Fetcher {
         Ok(release)
     }
 
+    /// The ID of the public repository `owner/name`, or `None` when GitHub
+    /// has none by that name. GitHub redirects a renamed repository's old
+    /// name, so it resolves to the same ID.
+    pub async fn repository_id(&self, repository: &str) -> Result<Option<u64>, String> {
+        #[derive(Deserialize)]
+        struct Repository {
+            id: u64,
+        }
+        let response = self
+            .client
+            .get(format!("{}/repos/{repository}", self.api_base))
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|e| format!("cannot reach GitHub to look up {repository}: {e}"))?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "GitHub answered {} for repository {repository}",
+                response.status()
+            ));
+        }
+        let body = read_limited(response, MAX_RELEASE_JSON_BYTES).await?;
+        serde_json::from_slice::<Repository>(&body)
+            .map(|r| Some(r.id))
+            .map_err(|e| format!("GitHub sent unexpected JSON for {repository}: {e}"))
+    }
+
     async fn release(&self, repository_id: u64, release_id: u64) -> Result<Release, ErrorResponse> {
         let url = format!(
             "{}/repositories/{repository_id}/releases/{release_id}",
@@ -554,10 +585,12 @@ pub(crate) mod fake_github {
         pub delay: Duration,
         /// How many asset downloads were served.
         pub downloads: Arc<AtomicUsize>,
+        /// Repository IDs by `owner/name`.
+        pub repositories: HashMap<String, u64>,
     }
 
     /// The release files of `example.public.dappnode.eth` 0.6.1 for
-    /// `linux/amd64`, as `config.example.yaml` expects them.
+    /// `linux/amd64`, as `testdata/explicit-config.yaml` expects them.
     pub fn good_files() -> Vec<(String, Vec<u8>)> {
         let manifest = json!({
             "name": "example.public.dappnode.eth",
@@ -614,6 +647,7 @@ pub(crate) mod fake_github {
                 chunked: false,
                 delay: Duration::ZERO,
                 downloads: Arc::default(),
+                repositories: HashMap::from([("owner/example".into(), REPOSITORY_ID)]),
             }
         }
 
@@ -639,6 +673,7 @@ pub(crate) mod fake_github {
         /// redirect to a second path, as GitHub's do.
         pub async fn serve(self) -> String {
             let app = Router::new()
+                .route("/repos/{owner}/{name}", get(repository))
                 .route("/repositories/{repo}/releases/{id}", get(release))
                 .route(
                     "/repositories/{repo}/releases/assets/{id}",
@@ -655,6 +690,20 @@ pub(crate) mod fake_github {
             let base = format!("http://{}", listener.local_addr().unwrap());
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             base
+        }
+    }
+
+    async fn repository(
+        State(fake): State<Arc<FakeGitHub>>,
+        Path((owner, name)): Path<(String, String)>,
+    ) -> Response {
+        match fake
+            .repositories
+            .get(&format!("{owner}/{name}").to_lowercase())
+        {
+            Some(id) => axum::Json(json!({ "id": id, "full_name": format!("{owner}/{name}") }))
+                .into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
         }
     }
 
@@ -698,7 +747,7 @@ pub(crate) mod tests {
     /// The example configuration with staging in `staging` and each
     /// `(from, to)` replacement applied.
     pub fn config(staging: &Path, edits: &[(&str, &str)]) -> Config {
-        let mut yaml = include_str!("../config.example.yaml").replace(
+        let mut yaml = include_str!("../testdata/explicit-config.yaml").replace(
             "staging_dir: /var/lib/release-pinner/staging",
             &format!("staging_dir: {}", staging.display()),
         );

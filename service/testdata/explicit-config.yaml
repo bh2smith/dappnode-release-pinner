@@ -1,0 +1,44 @@
+# A configuration that sets every field, as every configuration had to before
+# fields had defaults. The tests use it, so it must keep parsing unchanged.
+
+service:
+  # Where the pin API listens. Bind it to the VPN interface's address to keep
+  # it off other networks.
+  listen: 0.0.0.0:8443
+  # The certificate for HTTPS, such as one from `tailscale cert`. The Action
+  # only talks HTTPS, so leave this out only behind a proxy that adds TLS.
+  tls:
+    certificate_path: /etc/release-pinner/tls/cert.pem
+    private_key_path: /etc/release-pinner/tls/key.pem
+  # The OIDC audience the Action requests. Use a value unique to your service.
+  audience: https://pinner.example.invalid
+  # The Dappnode installer prefix. The service appends %2Fipfs%2F<CID>.
+  installer_base: http://my.dappnode/installer/public/
+  staging_dir: /var/lib/release-pinner/staging
+  free_space_reserve_bytes: 10737418240 # 10 GiB
+  max_concurrent_pins: 1
+  # Kubo's RPC API on the internal Docker network. Never expose it elsewhere.
+  kubo_api_url: http://ipfs.dappnode:5001
+  database_path: /var/lib/release-pinner/pins.sqlite
+
+packages:
+  - name: example.public.dappnode.eth
+    # Find it with: gh api repos/OWNER/NAME --jq .id
+    repository_id: 123456789
+    workflow: .github/workflows/release.yml
+    # Tag refs for release events, main for approved manual reruns.
+    ref_pattern: 'refs/tags/v\d+\.\d+\.\d+|refs/heads/main'
+    environment: ipfs-pin
+    events: [release, workflow_dispatch]
+    tag_pattern: 'v\d+\.\d+\.\d+'
+    architectures: [linux/amd64]
+    # The exact release file set. It must include dappnode_package.json.
+    files:
+      - dappnode_package.json
+      - docker-compose.yml
+      - avatar.png
+      - example.public.dappnode.eth_{version}_{architecture}.txz
+    limits:
+      max_file_bytes: 2147483648 # 2 GiB
+      max_bundle_bytes: 2684354560 # 2.5 GiB
+      max_package_bytes: 21474836480 # 20 GiB
