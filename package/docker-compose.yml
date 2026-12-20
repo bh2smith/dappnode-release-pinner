@@ -3,7 +3,7 @@ services:
   release-pinner.public.dappnode.eth:
     build:
       context: ../service
-    image: release-pinner.public.dappnode.eth:0.1.0
+    image: release-pinner.public.dappnode.eth:0.1.1
     restart: unless-stopped
     # No published ports. Only forward Tailscale to 8080, never the UI on 8081.
     environment:

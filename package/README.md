@@ -29,9 +29,13 @@ Each rule pins a standard Dappnode release (`dappnode_package.json`, `docker-com
 
 The free-space reserve applies to the disk that holds Docker's volumes.
 
-## 2. Build the package and add it to the node's IPFS
+## 2. Get the release onto the node's IPFS
 
-Nothing is published, so you build the release and upload it to your own node's IPFS with the Dappnode SDK. You need a machine with Docker and Node.js 22.13 or later that reaches the node's IPFS API at `ipfs.dappnode:5001`, such as over the Dappnode VPN.
+Each [published release](https://github.com/bh2smith/dappnode-release-pinner/releases), from 0.1.1 on, attaches the five installer files with their SHA-256 digests and starts its notes with an installer link and CID. A pinning service the project runs has already pinned that CID. To keep the release available from your own node, add the attached files inside the IPFS container as in [Fallback: the CI release](#fallback-the-ci-release), using `gh release download v0.1.1 -R bh2smith/dappnode-release-pinner -D release-pinner` in place of `gh run download`. The CID it prints must match the one in the release notes. Then go to step 3.
+
+### Build it yourself
+
+To build from source instead, upload the release to your own node's IPFS with the Dappnode SDK. You need a machine with Docker and Node.js 22.13 or later that reaches the node's IPFS API at `ipfs.dappnode:5001`, such as over the Dappnode VPN.
 
 First check that the node's IPFS imports the way the installer needs. The SDK sends no import options, so Kubo uses its own `Import` settings. The installer accepts only CIDv0 without raw leaves, which is what Kubo does when `Import.CidVersion` and `Import.UnixFSRawLeaves` are unset (`null`) or set to `0` and `false`:
 
@@ -143,6 +147,28 @@ docker exec -u 0 $C chown pinner:pinner /var/lib/release-pinner/pins.sqlite
 
 ## Updating and removing
 
-To update the package, change `version` in `dappnode_package.json` and the `image` tag in `docker-compose.yml`. Then build and upload the new release as in step 2, and open its installer link. Dappnode keeps the volumes, so the configuration and records stay.
+To update the package, open the installer link of a newer release, or build one yourself as in step 2. Dappnode keeps the volumes, so the configuration and records stay.
+
+### Publishing a release
+
+A maintainer bumps `version` in `dappnode_package.json` and the `image` tag in `docker-compose.yml`, merges, and pushes the tag `v<version>`, such as `v0.1.2`. Tags `v1` and `v1.x.y` belong to the Action, so package tags stay below 1.0. The [release workflow](../.github/workflows/release.yml) builds the package, publishes the files as a GitHub release, and asks the pinning service to pin it through the protected `ipfs-pin` environment. Once a maintainer approves that deployment, it adds the installer link and CID to the release notes.
+
+The service's rule for this repository names that workflow, allows `push` and `workflow_dispatch` events, and lists `setup-wizard.json` alongside the four standard files:
+
+```yaml
+  - name: release-pinner.public.dappnode.eth
+    repository: bh2smith/dappnode-release-pinner
+    workflow: .github/workflows/release.yml
+    environment: ipfs-pin
+    events: [push, workflow_dispatch]
+    files:
+      - dappnode_package.json
+      - docker-compose.yml
+      - avatar.png
+      - setup-wizard.json
+      - '{name}_{version}_{architecture}.txz'
+```
+
+If the pin fails, the release stays published. To retry, run the release workflow by hand on the tag (**Use workflow from** › the tag). It skips the build and pins the existing release.
 
 Removing the package together with its volumes deletes the configuration and records. Kubo keeps the pins.

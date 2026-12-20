@@ -1,6 +1,6 @@
 {
   "name": "release-pinner.public.dappnode.eth",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "shortDescription": "Pins verified GitHub releases of Dappnode packages to this node's IPFS",
   "description": "Pins verified GitHub releases to this node's IPFS. Open the local UI to compare pins with installed versions, check quotas and remove old pins with an operator token. Upload the YAML configuration during installation or later in File Manager. Forward only the pin API on port 8080 to CI through Tailscale. Never forward the local UI on port 8081.",
   "type": "service",

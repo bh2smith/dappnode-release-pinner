@@ -2,7 +2,7 @@
 
 Pin a published GitHub release of a Dappnode package to IPFS and get back a content identifier (CID) and an installer link. Only a person installs the package.
 
-> Status: early. It pins real releases on a real Dappnode, but has no published package release yet, so you build the package yourself.
+> Status: early. It pins real releases on a real Dappnode. The pinning service's own package is published as [GitHub releases](https://github.com/bh2smith/dappnode-release-pinner/releases), each with an installer link.
 
 ## Set up
 
