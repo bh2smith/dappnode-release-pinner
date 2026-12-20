@@ -8,9 +8,13 @@ WireGuard is deferred. Dappnode's own WireGuard package can't carry CI, because 
 
 ## Set up Tailscale
 
-Tailscale runs as the Dappnode Tailscale package. Its container, `DAppNodePackage-tailscale.tailscale.dnp.dappnode.eth`, is the tailnet machine CI reaches.
+Tailscale runs as the Dappnode Tailscale package. Its container, `DAppNodePackage-tailscale.tailscale.dnp.dappnode.eth`, is the tailnet machine CI reaches. You need a Tailscale account; the steps below happen in your Dappnode's admin UI, the [Tailscale admin console](https://login.tailscale.com/admin) and the consumer repository's settings on GitHub.
 
-1. In the tailnet's access policy, let `tag:ci` reach only port 8443 on that machine, keep everything else for people, and test it. The address is a placeholder; use the machine's `100.` address from the Machines page:
+1. **Put the Dappnode on the tailnet (Dappnode admin UI).** Install the Tailscale package from the DAppStore. Leave its auth key empty and submit. Then open **VPN**, then the **Tailscale** tab, click sign in, and approve the device with your Tailscale account. If your Dappmanager has no Tailscale tab, run `docker exec DAppNodePackage-tailscale.tailscale.dnp.dappnode.eth tailscale status` on the node and open the `login.tailscale.com` link it prints.
+
+   The node then appears on the [Machines page](https://login.tailscale.com/admin/machines). In its "…" menu, choose **Disable key expiry**, so pins don't stop when it signs out after about 180 days, and note its `100.` address and its full name, such as `mynode.tail1234.ts.net`.
+
+2. **Restrict CI to port 8443 ([access policy](https://login.tailscale.com/admin/acls/file)).** Let `tag:ci` reach only port 8443 on that machine, keep everything else for people, and test it. Merge these entries into the policy that is there; the address is a placeholder for the machine's `100.` address:
 
    ```jsonc
    {
@@ -31,27 +35,29 @@ Tailscale runs as the Dappnode Tailscale package. Its container, `DAppNodePackag
 
    Narrowing the allow-all rule matters: with `"src": ["*"]`, a runner reaches every device on the tailnet. The change affects only tagged devices and devices shared from other tailnets. The policy gives `tag:ci` no subnet routes or exit nodes, so a runner reaches no other peer and nothing on `dncore_network`.
 
-2. On the DNS page, enable MagicDNS and HTTPS certificates.
+   Click **Save**. The policy saves only if the tests pass.
 
-3. Create an OAuth client (Settings, then OAuth clients or Trust credentials) with write access to Auth Keys, limited to `tag:ci`. Add its ID and secret to the `ipfs-pin` environment as the secrets `TS_OAUTH_CLIENT_ID` and `TS_OAUTH_SECRET`. `tailscale/github-action@v3` joins each job as an ephemeral node, which the tailnet removes after the job.
+3. **Turn on HTTPS names ([DNS page](https://login.tailscale.com/admin/dns)).** Enable MagicDNS, and under HTTPS Certificates, click **Enable HTTPS**.
 
-4. Forward HTTPS on 8443 to the service, as [`package/README.md`](../package/README.md) describes:
+4. **Create the credential CI joins with ([OAuth clients](https://login.tailscale.com/admin/settings/oauth)).** Generate an OAuth client with write access to Auth Keys, limited to `tag:ci`. Tailscale shows the secret only once. Add its ID and secret to the consumer repository's `ipfs-pin` environment (GitHub: the repository's Settings, then Environments) as the secrets `TS_OAUTH_CLIENT_ID` and `TS_OAUTH_SECRET`. `tailscale/github-action@v3` joins each job as an ephemeral node, which the tailnet removes after the job.
+
+5. **Forward HTTPS on 8443 to the service (on the Dappnode, after [installing the pinner package](../package/README.md)):**
 
    ```sh
    docker exec DAppNodePackage-tailscale.tailscale.dnp.dappnode.eth \
      tailscale serve --bg --https=8443 http://release-pinner.public.dappnode:8080
    ```
 
-5. In the `ipfs-pin` environment, set `PINNER_URL` to `https://<machine>.<tailnet>.ts.net:8443`.
+6. **Point CI at it (GitHub).** In the `ipfs-pin` environment, set the variable `PINNER_URL` to `https://<machine>.<tailnet>.ts.net:8443`.
 
 ## Add another Dappnode to the same tailnet
 
 Each Dappnode's Tailscale package is its own tailnet machine with its own `100.` address and `.ts.net` name. To add one:
 
-1. Install the Tailscale package on it and log it in to the same tailnet: leave the auth key empty and sign in from VPN, then Tailscale, in its Dappmanager. On the Machines page, disable its key expiry, so pins don't stop when it signs out after about 180 days, and note its `100.` address and full name.
+1. Put it on the same tailnet as in step 1 above: install the Tailscale package, sign in with the same Tailscale account, disable key expiry, and note its `100.` address and full name.
 
-   Leave its subnet routes, such as `172.33.0.0/16`, unapproved, and exit node off. Every Dappnode uses the same internal addresses, so approving a second node's routes makes `my.dappnode` ambiguous for people on the tailnet. The pinner needs no routes, because `tailscale serve` forwards from inside the Dappnode. This also lets you keep administering that node over WireGuard.
-2. Give it its own name in `hosts`, and add it to the existing grant and test, so CI reaches port 8443 on both and nothing else:
+   On the [Machines page](https://login.tailscale.com/admin/machines), open its "…" menu, choose **Edit route settings…**, and leave its subnet routes, such as `172.33.0.0/16`, unapproved, and exit node off. Every Dappnode uses the same internal addresses, so approving a second node's routes makes `my.dappnode` ambiguous for people on the tailnet. The pinner needs no routes, because `tailscale serve` forwards from inside the Dappnode. This also lets you keep administering that node over WireGuard.
+2. In the [access policy](https://login.tailscale.com/admin/acls/file), give it its own name in `hosts`, and add it to the existing grant and test, so CI reaches port 8443 on both and nothing else:
 
    ```jsonc
    "hosts": { "pinner": "100.64.0.10", "pinner-prod": "100.64.0.11" },
@@ -64,9 +70,9 @@ Each Dappnode's Tailscale package is its own tailnet machine with its own `100.`
    ]
    ```
 
-   Steps 2 and 3 above apply to the whole tailnet, so a second node needs no new DNS settings or OAuth client. Each consumer repository's `ipfs-pin` environment needs the OAuth client's two secrets.
+   Steps 3 and 4 above apply to the whole tailnet, so a second node needs no new DNS settings or OAuth client. Each consumer repository's `ipfs-pin` environment needs the OAuth client's two secrets.
 3. Install the [pinner package](../package/) on that node with its own configuration. Use a new `audience`, so a token meant for one node can't be used at the other.
-4. Run the `tailscale serve` command from step 4 on that node.
+4. Run the `tailscale serve` command from step 5 on that node.
 5. In each consumer repository that pins to that node, set `PINNER_URL` to that node's `https://<machine>.<tailnet>.ts.net:8443` and `PINNER_AUDIENCE` to its audience.
 
 To see the machine's name and address from the node itself, run `docker exec DAppNodePackage-tailscale.tailscale.dnp.dappnode.eth tailscale status --self`.
