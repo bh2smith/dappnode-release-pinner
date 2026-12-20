@@ -10,7 +10,7 @@ Setting up takes about an hour, in three parts. Do them in this order:
 
 1. **Tailnet** ([`transport/`](transport/README.md#set-up-tailscale), steps 1 to 4). Install the Dappnode Tailscale package, let CI reach only port 8443 on it, turn on MagicDNS and HTTPS certificates, and create the OAuth client CI joins with. A second Dappnode follows [Add another Dappnode](transport/README.md#add-another-dappnode-to-the-same-tailnet) instead.
 2. **Pinning service** ([`package/`](package/README.md)). Write the configuration, build the package and add it to the node's IPFS, install it, and forward HTTPS from the Tailscale package to it.
-3. **Your package's repository** ([`action/`](action/README.md), with [`examples/`](examples/README.md#set-up-a-test-repository) as a complete example). Create the protected `ipfs-pin` environment with the service URL, audience and Tailscale secrets, and add a `pin` job that runs the Action after each release is published.
+3. **Your package's repository** ([`action/`](action/README.md#set-up-a-package-repository), with [`examples/`](examples/README.md#set-up-a-test-repository) as a complete example). Run `action/setup-repository.sh OWNER/NAME`, which creates the protected `ipfs-pin` environment and asks for the service URL, audience and Tailscale secrets. Then add a `pin` job of about ten lines that calls the [pin workflow](.github/workflows/pin.yml) after each release is published, and ask the service operator for a package rule naming your workflow file.
 
 Then publish a release, approve the `ipfs-pin` deployment, and open the installer link in the job summary on your Dappnode. To try everything on a throwaway package first, use [`examples/`](examples/).
 

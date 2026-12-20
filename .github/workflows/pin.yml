@@ -1,0 +1,112 @@
+# Pins one published release of a Dappnode package. Package repositories call
+# it from a job instead of repeating the Tailscale and Action steps:
+#
+#   pin:
+#     uses: bh2smith/dappnode-release-pinner/.github/workflows/pin.yml@v1
+#     permissions:
+#       contents: read
+#       id-token: write
+#     with:
+#       package: example.public.dappnode.eth
+#       tag: ${{ inputs.tag }} # for manual reruns; empty on tag and release runs
+#     secrets:
+#       TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+#       TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+#
+# The service authorizes the caller's workflow file, ref, event and this
+# job's environment, so its package rule names the caller's workflow, not
+# this one. See examples/README.md.
+
+name: Pin release
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: The Dappnode package name, such as example.public.dappnode.eth.
+        type: string
+        required: true
+      tag:
+        description: Exact tag of an already published release. Defaults to the tag the caller runs for.
+        type: string
+        default: ""
+      architecture:
+        description: The architecture to pin, such as linux/amd64.
+        type: string
+        default: linux/amd64
+      environment:
+        description: The protected environment the service's package rule names. It holds PINNER_URL, PINNER_AUDIENCE and the Tailscale secrets.
+        type: string
+        default: ipfs-pin
+    secrets:
+      # Environment secrets reach a called workflow only when the caller
+      # passes them by name.
+      TS_OAUTH_CLIENT_ID:
+        required: true
+      TS_OAUTH_SECRET:
+        required: true
+    outputs:
+      cid:
+        description: The CID of the pinned release directory.
+        value: ${{ jobs.pin.outputs.cid }}
+      ipfs-path:
+        description: The IPFS path, /ipfs/<CID>.
+        value: ${{ jobs.pin.outputs.ipfs-path }}
+      installer-link:
+        description: The Dappnode installer link.
+        value: ${{ jobs.pin.outputs.installer-link }}
+
+permissions: {}
+
+jobs:
+  pin:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      cid: ${{ steps.pin.outputs.cid }}
+      ipfs-path: ${{ steps.pin.outputs.ipfs-path }}
+      installer-link: ${{ steps.pin.outputs.installer-link }}
+    steps:
+      # Takes the tag from the input, or from the tag or release the caller
+      # runs for, and the release from the event or the exact tag. It never
+      # checks out or runs repository code.
+      - name: Find the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          RELEASE_ID: ${{ github.event_name == 'release' && !inputs.tag && github.event.release.id || '' }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Not a release tag: '$TAG'. On a manual run, pass the exact tag as the tag input."
+            exit 1
+          fi
+          if [ -z "$RELEASE_ID" ]; then
+            RELEASE_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .id)
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
+
+      # Joins the tailnet as an ephemeral tag:ci node. The access policy lets
+      # tag:ci reach only tcp:8443 on the pinner. See transport/README.md.
+      - name: Join the tailnet
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Pin the release
+        id: pin
+        uses: bh2smith/dappnode-release-pinner/action@v1
+        with:
+          release-id: ${{ steps.release.outputs.id }}
+          tag: ${{ steps.release.outputs.tag }}
+          package: ${{ inputs.package }}
+          architecture: ${{ inputs.architecture }}
+          service-url: ${{ vars.PINNER_URL }}
+          audience: ${{ vars.PINNER_AUDIENCE }}
