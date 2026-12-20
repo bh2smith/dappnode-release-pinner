@@ -23,6 +23,6 @@ To retry a failed pin, rerun the failed job, or run `release.yml` by hand from `
 1. Create a public repository from `example-package/` and push it.
 2. Create a GitHub App with only the Contents: write permission and install it on that repository alone. Add its ID as the variable `RELEASE_APP_ID` and its private key as the secret `RELEASE_APP_PRIVATE_KEY`.
 3. Create the `ipfs-pin` environment with required reviewers. Add the variables `PINNER_URL` (the service's HTTPS URL) and `PINNER_AUDIENCE` (its configured audience).
-4. Add the transport step to the `pin` job where the workflow marks it.
+4. Set up Tailscale as [`transport/README.md`](../transport/README.md) describes, and add the secrets `TS_OAUTH_CLIENT_ID` and `TS_OAUTH_SECRET` to the `ipfs-pin` environment. The `pin` job already joins the tailnet.
 5. On the service, add a package rule like the one in [`config.example.yaml`](../service/config.example.yaml), with the repository's ID (`gh api repos/OWNER/NAME --jq .id`). Its `workflow`, `environment`, `events` and `ref_pattern` already match this example.
 6. Tag the manifest version and push the tag, such as `git tag v0.1.0 && git push origin v0.1.0`. For a later release, change the version in both `dappnode_package.json` and the `image:` line of `docker-compose.yml` first.

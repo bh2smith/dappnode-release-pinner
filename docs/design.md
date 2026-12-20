@@ -26,12 +26,12 @@ This is the design the implementation must follow. Package rules live in configu
 - Maps that identity to allowed packages and tag rules on the server. Rejects pull request jobs, replayed tokens and cross-package requests.
 - Network access alone grants no authority.
 
-## Either transport reaches only the pinning service
+## CI reaches only the pinning service
 
-Tailscale and WireGuard are equally supported, with the same authenticated HTTPS endpoint and tests for each. CI gets no general VPN access.
+CI reaches the service over Tailscale, through an authenticated HTTPS endpoint. CI gets no general VPN access. See [`transport/README.md`](../transport/README.md).
 
 - Tailscale: an ephemeral runner identity with a grant limited to the service port. No subnet routes or other peers.
-- WireGuard: a temporary peer with a single host route. The receiving firewall enforces destination and port, forwarding is disabled, and the peer is revoked after the job.
+- WireGuard is deferred. Dappnode's WireGuard package gives every peer the whole Dappnode network, so it can't carry CI. A dedicated gateway (a temporary peer per job with a single host route, the destination and port enforced at its firewall, forwarding disabled, and the peer revoked after the job) is kept on a branch until an operator needs it.
 
 The service exposes only pin requests and scoped status reads. The raw IPFS admin API, Docker socket, node administration and install controls stay out of reach. It accepts no arbitrary URLs, commands, unpin requests or file uploads.
 
@@ -55,6 +55,6 @@ The service exposes only pin requests and scoped status reads. The raw IPFS admi
 ## First acceptance run
 
 - [ ] Publish a disposable fixture. With the service offline, publication succeeds and the pin job reports failure. Rerun without publishing again.
-- [ ] Run once through each transport. CIDs match, only the service port is reachable, and an unauthorized repository or package is rejected.
+- [ ] Run through Tailscale. Only the service port is reachable, and an unauthorized repository or package is rejected.
 - [ ] A modified file, missing digest, wrong architecture and over-quota bundle are rejected without a new pin. A lost response and concurrent retries produce one pin and one record.
 - [ ] The directory resolves on a separate node. The installer preview shows the right package and version, and a fresh installation succeeds by hand. Upgrade testing is recorded separately.
