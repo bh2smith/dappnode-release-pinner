@@ -47,8 +47,15 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
 
-      # Connect to the service here, through Tailscale or WireGuard, with
-      # access limited to the service port. See docs/design.md.
+      # Joins the tailnet as an ephemeral tag:ci node. The access policy lets
+      # tag:ci reach only tcp:8443 on the pinner. See transport/README.md in
+      # the pinner's repository.
+      - name: Join the tailnet
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
 
       - name: Pin the release
         uses: bh2smith/dappnode-release-pinner/action@v1

@@ -29,7 +29,7 @@ The service also runs as a single binary with one configuration file. It needs R
 3. Give it HTTPS. The Action sends its token only over HTTPS, so pick one:
 
    - Serve HTTPS directly. On Tailscale, `tailscale cert <machine>.<tailnet>.ts.net` writes a certificate and key; set `tls.certificate_path` and `tls.private_key_path` to them, and `listen` to the machine's Tailscale address with a port such as `100.x.y.z:8443`. The service URL is then `https://<machine>.<tailnet>.ts.net:8443`.
-   - Put a TLS proxy in front. Remove the `tls` section, set `listen: 127.0.0.1:8080`, and run `tailscale serve --bg --https=8443 http://127.0.0.1:8080`, or the WireGuard host's own proxy.
+   - Put a TLS proxy in front. Remove the `tls` section, set `listen: 127.0.0.1:8080`, and run `tailscale serve --bg --https=8443 http://127.0.0.1:8080` or another TLS proxy.
    - On Dappnode, Tailscale usually runs as the Tailscale package, in its own container on `dncore_network`, not on the host. Its container is then the tailnet machine, and the access policy must grant `tcp:8443` on that machine's address. Remove the `tls` section and set `listen` to the host's address on that network, which `docker network inspect dncore_network -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}'` prints, such as `172.33.0.1:8080`. Check that the Tailscale container reaches the service, then forward HTTPS to it:
 
      ```sh
