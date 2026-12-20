@@ -48,7 +48,13 @@ npx @dappnode/dappnodesdk@0.3.57 build --provider http://ipfs.dappnode:5001
 
 The SDK builds the image, saves the release to `build_release-pinner.public.dappnode.eth_0.1.0/`, uploads that directory to the node, which pins it, and prints the release hash and installer link, such as `http://my.dappnode/installer/public/%2Fipfs%2FQm...`. The hash must start with `Qm`. One starting with `bafy` means the node imports CIDv1, and the installer will reject the release; fix the node's `Import` settings and upload again.
 
-On an Apple Silicon Mac, Docker builds the linux/amd64 image under emulation. The Rust build then takes much longer than the 10 minutes it takes in CI.
+On a machine that isn't linux/amd64, such as an Apple Silicon Mac, the SDK builds with `docker buildx bake`. Newer buildx versions refuse to read the service source in `../service` without permission (`ERROR: additional privileges requested`), so turn that check off:
+
+```sh
+BUILDX_BAKE_ENTITLEMENTS_FS=0 npx @dappnode/dappnodesdk@0.3.57 build --provider http://ipfs.dappnode:5001
+```
+
+Docker then builds the linux/amd64 image under emulation, and the Rust build takes much longer than the 10 minutes it takes in CI.
 
 ### Fallback: the CI release
 
