@@ -1,0 +1,71 @@
+name: Release pinner package
+
+on:
+  push:
+    # v1 and v1.x.y belong to the Action and reusable workflow.
+    tags: ['v0.[0-9]+.[0-9]+']
+  workflow_dispatch: # Run on the published tag to retry only the pin and notes.
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.event_name == 'push' && github.event.created
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Build the tagged package
+        working-directory: package
+        run: bash build-release.sh "$GITHUB_REF_NAME"
+      - name: Publish the five installer files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" package/build_*/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "Release Pinner $GITHUB_REF_NAME"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" | jq -e '
+            (.assets | length == 5) and all(.assets[]; .digest | test("^sha256:[a-f0-9]{64}$"))'
+
+  pin:
+    needs: publish
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v0.') &&
+      (needs.publish.result == 'success' || github.event_name == 'workflow_dispatch')
+    uses: bh2smith/dappnode-release-pinner/.github/workflows/pin.yml@v1.1.0
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      package: release-pinner.public.dappnode.eth
+    secrets:
+      TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+      TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+
+  notes:
+    needs: pin
+    if: ${{ !cancelled() && needs.pin.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Add the installer link once, keeping the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CID: ${{ needs.pin.outputs.cid }}
+          LINK: ${{ needs.pin.outputs.installer-link }}
+        run: |
+          : "${CID:?Missing CID}" "${LINK:?Missing installer link}"
+          release="repos/$GITHUB_REPOSITORY/releases"
+          gh api "$release/tags/$GITHUB_REF_NAME" > release.json
+          note="[Install on Dappnode]($LINK) · CID: \`$CID\`"
+          if ! jq -e --arg note "$note" '(.body // "") | contains($note)' release.json; then
+            jq --arg note "$note" '{body: ($note + "\n\n" + (.body // ""))}' release.json |
+              gh api -X PATCH "$release/$(jq -r .id release.json)" --input - --silent
+          fi

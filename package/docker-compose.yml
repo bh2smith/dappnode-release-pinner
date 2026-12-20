@@ -3,7 +3,7 @@ services:
   release-pinner.public.dappnode.eth:
     build:
       context: ../service
-    image: release-pinner.public.dappnode.eth:0.1.0
+    image: release-pinner.public.dappnode.eth:0.1.1
     restart: unless-stopped
     # No ports: the service is reachable only on Dappnode's network, as
     # release-pinner.public.dappnode:8080. Tailscale forwards HTTPS to it.

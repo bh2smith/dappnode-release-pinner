@@ -46,13 +46,14 @@ jobs:
           node-version: 24
       - name: Build the package
         working-directory: package
-        run: npx --yes @dappnode/dappnodesdk@0.3.57 build --skip_upload
+        run: |
+          bash build-release.sh
+          echo "IMAGE=$(jq -r '.name + ":" + .version' dappnode_package.json)" >> "$GITHUB_ENV"
       # Runs the image the way Dappnode does: on a private network next to
       # Kubo under its Dappnode alias, with named volumes and no published
       # ports, and the configuration copied in as the File Manager does.
       - name: Smoke test the image
         env:
-          IMAGE: release-pinner.public.dappnode.eth:0.1.0
           ALIAS: release-pinner.public.dappnode
         run: |
           set -eux
