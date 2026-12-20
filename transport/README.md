@@ -48,7 +48,9 @@ Tailscale runs as the Dappnode Tailscale package. Its container, `DAppNodePackag
 
 Each Dappnode's Tailscale package is its own tailnet machine with its own `100.` address and `.ts.net` name. To add one:
 
-1. Install the Tailscale package on it and log it in to the same tailnet. Note its `100.` address and full name from the Machines page.
+1. Install the Tailscale package on it and log it in to the same tailnet: leave the auth key empty and sign in from VPN, then Tailscale, in its Dappmanager. On the Machines page, disable its key expiry, so pins don't stop when it signs out after about 180 days, and note its `100.` address and full name.
+
+   Leave its subnet routes, such as `172.33.0.0/16`, unapproved, and exit node off. Every Dappnode uses the same internal addresses, so approving a second node's routes makes `my.dappnode` ambiguous for people on the tailnet. The pinner needs no routes, because `tailscale serve` forwards from inside the Dappnode. This also lets you keep administering that node over WireGuard.
 2. Give it its own name in `hosts`, and add it to the existing grant and test, so CI reaches port 8443 on both and nothing else:
 
    ```jsonc

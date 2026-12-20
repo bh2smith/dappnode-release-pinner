@@ -2,7 +2,17 @@
 
 Pin a published GitHub release of a Dappnode package to IPFS and get back a content identifier (CID) and an installer link. Only a person installs the package.
 
-> Status: early development. Nothing here is ready to use yet.
+> Status: early. It pins real releases on a real Dappnode, but has no published package release yet, so you build the package yourself.
+
+## Set up
+
+Setting up takes about an hour, in three parts. Do them in this order:
+
+1. **Tailnet** ([`transport/`](transport/README.md#set-up-tailscale), steps 1 to 3). Install the Dappnode Tailscale package, let CI reach only port 8443 on it, turn on MagicDNS and HTTPS certificates, and create the OAuth client CI joins with. A second Dappnode follows [Add another Dappnode](transport/README.md#add-another-dappnode-to-the-same-tailnet) instead.
+2. **Pinning service** ([`package/`](package/README.md)). Write the configuration, build the package and add it to the node's IPFS, install it, and forward HTTPS from the Tailscale package to it.
+3. **Your package's repository** ([`action/`](action/README.md), with [`examples/`](examples/README.md#set-up-a-test-repository) as a complete example). Create the protected `ipfs-pin` environment with the service URL, audience and Tailscale secrets, and add a `pin` job that runs the Action after each release is published.
+
+Then publish a release, approve the `ipfs-pin` deployment, and open the installer link in the job summary on your Dappnode. To try everything on a throwaway package first, use [`examples/`](examples/).
 
 ## How it fits together
 
