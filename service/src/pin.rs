@@ -669,12 +669,38 @@ impl Store {
                     total_bytes INTEGER NOT NULL,
                     pinned_at INTEGER NOT NULL,
                     PRIMARY KEY (repository_id, package, tag, architecture)
+                ) STRICT;
+                CREATE TABLE IF NOT EXISTS repositories (
+                    name TEXT PRIMARY KEY NOT NULL,
+                    repository_id INTEGER NOT NULL
                 ) STRICT;",
             )
-            .map_err(|e| format!("cannot create the pins table: {e}"))?;
+            .map_err(|e| format!("cannot create the pins tables: {e}"))?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
+    }
+
+    /// The ID the repository `owner/name` had when the service first
+    /// resolved it. Remembers `resolved` when there is none yet.
+    pub fn first_repository_id(&self, repository: &str, resolved: u64) -> Result<u64, String> {
+        // GitHub names are case-insensitive.
+        let name = repository.to_ascii_lowercase();
+        let connection = self.connection.lock().unwrap();
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO repositories VALUES (?1, ?2)",
+                params![name, resolved as i64],
+            )
+            .and_then(|_| {
+                connection.query_row(
+                    "SELECT repository_id FROM repositories WHERE name = ?1",
+                    [&name],
+                    |row| row.get::<_, i64>(0),
+                )
+            })
+            .map(|id| id as u64)
+            .map_err(|e| format!("cannot record the ID of repository {repository}: {e}"))
     }
 
     pub fn get(

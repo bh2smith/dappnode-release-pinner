@@ -36,6 +36,14 @@ async fn main() -> ExitCode {
             path.display(),
             config.packages.len()
         );
+        for rule in &config.packages {
+            if let Some(repository) = &rule.repository {
+                eprintln!(
+                    "{}: repository {repository} is looked up on GitHub when the service starts",
+                    rule.name
+                );
+            }
+        }
         return ExitCode::SUCCESS;
     }
     match release_pinner_service::server::run(config).await {

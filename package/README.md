@@ -13,19 +13,19 @@ This directory packages the [pinning service](../service/) as the Dappnode packa
 
 ## 1. Write the configuration
 
-Copy [`service/config.example.yaml`](../service/config.example.yaml) and write the package rules as the [service README](../service/README.md#run-it-as-a-plain-binary) describes. In the `service` section, set `listen: 0.0.0.0:8080` and delete the `tls` block. Keep the example's `kubo_api_url`, `staging_dir` and `database_path`, because they match the package's network and volumes:
+The service's defaults are the package's settings, so the file needs only your audience and one short rule per package:
 
 ```yaml
 service:
-  listen: 0.0.0.0:8080
-  audience: https://pinner.example.invalid # yours
-  installer_base: http://my.dappnode/installer/public/
-  staging_dir: /var/lib/release-pinner/staging
-  free_space_reserve_bytes: 10737418240 # 10 GiB
-  max_concurrent_pins: 1
-  kubo_api_url: http://ipfs.dappnode:5001
-  database_path: /var/lib/release-pinner/pins.sqlite
+  audience: https://pinner.example.invalid # yours, the same as the Action's audience input
+packages:
+  - name: example.public.dappnode.eth
+    repository: owner/example
+    workflow: .github/workflows/release.yml
+    environment: ipfs-pin
 ```
+
+Each rule pins a standard Dappnode release (`dappnode_package.json`, `docker-compose.yml`, `avatar.png` and the `linux/amd64` image) from a `v1.2.3` tag. [`service/config.example.yaml`](../service/config.example.yaml) lists every setting and its default, and [docs/api.md](../docs/api.md#configuration) says what each default allows. Leave out `listen`, `tls`, `kubo_api_url`, `staging_dir` and `database_path`, because their defaults match the package's network and volumes.
 
 The free-space reserve applies to the disk that holds Docker's volumes.
 
@@ -87,7 +87,7 @@ Before you restart, check the file:
 docker exec DAppNodePackage-release-pinner.public.dappnode.eth release-pinner-service --check /etc/release-pinner/config.yaml
 ```
 
-The package's **Logs** tab should show `using Kubo 0.43.1 at http://ipfs.dappnode:5001` and `serving the pin API on http://0.0.0.0:8080/v1/pins`. The `no tls is configured` line that follows is expected, because Tailscale adds HTTPS.
+The package's **Logs** tab should show `using Kubo 0.43.1 at http://ipfs.dappnode:5001`, one `repository owner/name is ID …` line per rule that names its repository, and `serving the pin API on http://0.0.0.0:8080/v1/pins`. The `no tls is configured` line that follows is expected, because Tailscale adds HTTPS.
 
 ## 4. Forward HTTPS from the Tailscale package
 

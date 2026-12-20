@@ -44,10 +44,11 @@ pub struct Service {
 }
 
 impl Service {
-    /// Opens the database and staging, and loads GitHub's signing keys from
-    /// `jwks_url`. Release files come from `github_api`.
+    /// Opens the database and staging, loads GitHub's signing keys from
+    /// `jwks_url`, and resolves rules' `owner/name` repositories to IDs.
+    /// Release files and repository IDs come from `github_api`.
     pub async fn start(
-        config: Config,
+        mut config: Config,
         github_api: &str,
         jwks_url: &str,
     ) -> Result<Arc<Self>, String> {
@@ -82,6 +83,13 @@ impl Service {
         let keys = KeySource::new(jwks_url)?;
         let jwks = retry_at_startup(|| keys.fetch()).await?;
         let auth = Authenticator::new(&jwks, used)?;
+
+        for rule in &mut config.packages {
+            if let Some(repository) = &rule.repository {
+                rule.repository_id =
+                    resolve_repository(&fetcher, &store, &rule.name, repository).await?;
+            }
+        }
 
         let pinner = Pinner::new(fetcher, kubo, store, &service.installer_base);
         Ok(Arc::new(Self {
@@ -125,6 +133,42 @@ impl Service {
         }
         .map_err(ErrorResponse::from)
     }
+}
+
+/// The ID `package`'s rule authorizes for `repository` (`owner/name`), or
+/// `None` when the rule must not pin: GitHub has no such repository, cannot
+/// be reached, or now names a different repository than it did when the
+/// service first resolved it, as after the repository was deleted and
+/// re-created or its owner's name was taken.
+async fn resolve_repository(
+    fetcher: &Fetcher,
+    store: &Store,
+    package: &str,
+    repository: &str,
+) -> Result<Option<u64>, String> {
+    let refused = "no workflow may pin it until this is fixed and the service restarts";
+    let id = match retry_at_startup(|| fetcher.repository_id(repository)).await {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            eprintln!("package {package}: GitHub has no public repository {repository}; {refused}");
+            return Ok(None);
+        }
+        Err(error) => {
+            eprintln!("package {package}: {error}; {refused}");
+            return Ok(None);
+        }
+    };
+    let first = store.first_repository_id(repository, id)?;
+    if first != id {
+        eprintln!(
+            "package {package}: repository {repository} is now ID {id}, but was ID {first} \
+             when the service first resolved it, so another repository has its name; {refused}. \
+             If the new repository is the right one, set repository_id: {id} instead"
+        );
+        return Ok(None);
+    }
+    eprintln!("package {package}: repository {repository} is ID {id}");
+    Ok(Some(id))
 }
 
 /// Runs `attempt` until it succeeds or [`STARTUP_DELAYS`] run out.
@@ -571,6 +615,61 @@ mod tests {
             panic!("the service started on Kubo 0.42.0");
         };
         assert!(error.contains("Kubo 0.42.0"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn repository_names_resolve_to_the_first_id_github_gave() {
+        let dir = TempDir::new().unwrap();
+        let kubo = fake_kubo("0.43.1").await;
+        let jwks = serve_jwks(Arc::new(Mutex::new(JWKS.to_owned()))).await;
+        let start = async |repository: &str, github_id: Option<u64>| {
+            let mut fake = FakeGitHub::good();
+            fake.repositories = github_id
+                .map(|id| ("owner/example".to_owned(), id))
+                .into_iter()
+                .collect();
+            let config = config(
+                &dir.path().join("staging"),
+                &[
+                    (
+                        "repository_id: 123456789",
+                        &format!("repository: {repository}"),
+                    ),
+                    (
+                        "kubo_api_url: http://ipfs.dappnode:5001",
+                        &format!("kubo_api_url: {kubo}"),
+                    ),
+                    (
+                        "database_path: /var/lib/release-pinner/pins.sqlite",
+                        &format!(
+                            "database_path: {}",
+                            dir.path().join("pins.sqlite").display()
+                        ),
+                    ),
+                ],
+            );
+            let service = Service::start(config, &fake.serve().await, &jwks)
+                .await
+                .unwrap();
+            service.config.package(PACKAGE).unwrap().repository_id
+        };
+
+        assert_eq!(
+            start("owner/example", Some(REPOSITORY_ID)).await,
+            Some(REPOSITORY_ID)
+        );
+        // Unchanged after a restart.
+        assert_eq!(
+            start("owner/example", Some(REPOSITORY_ID)).await,
+            Some(REPOSITORY_ID)
+        );
+        // The name now belongs to a re-created repository, under any case.
+        assert_eq!(start("owner/example", Some(99)).await, None);
+        assert_eq!(start("Owner/Example", Some(99)).await, None);
+        // GitHub has no such repository; this must not wait for retries.
+        let started = std::time::Instant::now();
+        assert_eq!(start("owner/example", None).await, None);
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[tokio::test]
