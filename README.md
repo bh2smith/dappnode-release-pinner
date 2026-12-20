@@ -8,7 +8,7 @@ Pin a published GitHub release of a Dappnode package to IPFS and get back a cont
 
 Setting up takes about an hour, in three parts. Do them in this order:
 
-1. **Tailnet** ([`transport/`](transport/README.md#set-up-tailscale), steps 1 to 3). Install the Dappnode Tailscale package, let CI reach only port 8443 on it, turn on MagicDNS and HTTPS certificates, and create the OAuth client CI joins with. A second Dappnode follows [Add another Dappnode](transport/README.md#add-another-dappnode-to-the-same-tailnet) instead.
+1. **Tailnet** ([`transport/`](transport/README.md#set-up-tailscale), steps 1 to 4). Install the Dappnode Tailscale package, let CI reach only port 8443 on it, turn on MagicDNS and HTTPS certificates, and create the OAuth client CI joins with. A second Dappnode follows [Add another Dappnode](transport/README.md#add-another-dappnode-to-the-same-tailnet) instead.
 2. **Pinning service** ([`package/`](package/README.md)). Write the configuration, build the package and add it to the node's IPFS, install it, and forward HTTPS from the Tailscale package to it.
 3. **Your package's repository** ([`action/`](action/README.md), with [`examples/`](examples/README.md#set-up-a-test-repository) as a complete example). Create the protected `ipfs-pin` environment with the service URL, audience and Tailscale secrets, and add a `pin` job that runs the Action after each release is published.
 
