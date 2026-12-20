@@ -36,6 +36,61 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
 
+  package:
+    name: Dappnode package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Build the package
+        working-directory: package
+        run: npx --yes @dappnode/dappnodesdk@0.3.57 build --skip_upload
+      # Runs the image the way Dappnode does: on a private network next to
+      # Kubo under its Dappnode alias, with named volumes and no published
+      # ports, and the configuration copied in as the File Manager does.
+      - name: Smoke test the image
+        env:
+          IMAGE: release-pinner.public.dappnode.eth:0.1.0
+          ALIAS: release-pinner.public.dappnode
+        run: |
+          set -eux
+          docker network create dncore_test
+          docker run -d --name kubo --network dncore_test --network-alias ipfs.dappnode ipfs/kubo:v0.43.1
+          docker run -d --name kubo-old --network dncore_test ipfs/kubo:v0.42.0
+          docker run -d --name pinner --network dncore_test --network-alias "$ALIAS" \
+            -v config:/etc/release-pinner -v data:/var/lib/release-pinner "$IMAGE"
+          sleep 2
+          docker logs pinner 2>&1 | grep 'waiting for /etc/release-pinner/config.yaml'
+
+          # The Dappnode configuration: plain HTTP on 8080, without tls.
+          sed -e 's/^  listen: .*/  listen: 0.0.0.0:8080/' -e '/^  tls:/,+2d' service/config.example.yaml > "$RUNNER_TEMP/config.yaml"
+          docker cp "$RUNNER_TEMP/config.yaml" pinner:/etc/release-pinner/config.yaml
+          docker exec pinner release-pinner-service --check /etc/release-pinner/config.yaml
+          docker restart pinner
+          for _ in $(seq 60); do docker logs pinner 2>&1 | grep -q 'serving the pin API' && break; sleep 2; done
+          docker logs pinner
+          code=$(docker run --rm --network dncore_test curlimages/curl:8.17.0 -s -o /dev/null -w '%{http_code}' \
+            "http://$ALIAS:8080/v1/pins?package=x&tag=v1&architecture=linux/amd64")
+          test "$code" = 401
+          docker exec pinner ls -l /var/lib/release-pinner/pins.sqlite
+          test -z "$(docker port pinner)"
+
+          # An older Kubo ignores import options it does not know, so the
+          # service refuses to start on it.
+          sed -e 's|ipfs.dappnode:5001|kubo-old:5001|' "$RUNNER_TEMP/config.yaml" > "$RUNNER_TEMP/old.yaml"
+          if docker run --rm --network dncore_test -v "$RUNNER_TEMP/old.yaml:/etc/release-pinner/config.yaml:ro" "$IMAGE" > "$RUNNER_TEMP/old.log" 2>&1; then
+            cat "$RUNNER_TEMP/old.log"; exit 1
+          fi
+          cat "$RUNNER_TEMP/old.log"
+          grep 'Kubo 0.42.0' "$RUNNER_TEMP/old.log"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-pinner-dappnode-package
+          path: package/build_*/
+          retention-days: 14
+
   action:
     name: Action (TypeScript)
     runs-on: ubuntu-latest

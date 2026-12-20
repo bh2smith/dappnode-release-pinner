@@ -8,3 +8,5 @@ dist/
 !action/dist/
 # Throwaway keys that sign test tokens only.
 !service/testdata/*.pem
+package/build_*/
+package/docker-compose-tmp.yml

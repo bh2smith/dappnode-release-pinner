@@ -21,14 +21,15 @@ use crate::api::{ErrorResponse, PINS_PATH, PinRequest, Step};
 use crate::auth::{AuthError, Authenticator, Caller, KeySource, UsedTokens};
 use crate::config::Config;
 use crate::fetch::Fetcher;
-use crate::pin::{Kubo, Pinner, Store};
+use crate::pin::{Kubo, MIN_KUBO_VERSION, Pinner, Store, is_supported_kubo};
 
 /// Pin requests are a few hundred bytes.
 const MAX_BODY_BYTES: usize = 16 << 10;
 /// How long a shutdown waits for open requests.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
-/// The waits between attempts to load GitHub's signing keys at startup.
-const STARTUP_KEY_DELAYS: [Duration; 3] = [
+/// The waits between attempts to reach Kubo and load GitHub's signing keys
+/// at startup.
+const STARTUP_DELAYS: [Duration; 3] = [
     Duration::from_secs(2),
     Duration::from_secs(5),
     Duration::from_secs(10),
@@ -65,21 +66,21 @@ impl Service {
             )
         })?;
         let kubo = Kubo::new(&service.kubo_api_url)?;
+        let url = &service.kubo_api_url;
+        let version = retry_at_startup(|| kubo.version())
+            .await
+            .map_err(|e| format!("cannot reach Kubo at {url}: {e}"))?;
+        if !is_supported_kubo(&version) {
+            let (major, minor) = MIN_KUBO_VERSION;
+            return Err(format!(
+                "Kubo {version} at {url} is older than {major}.{minor}, the oldest version \
+                 tested with the service's import settings; update the IPFS node"
+            ));
+        }
+        eprintln!("using Kubo {version} at {url}");
 
         let keys = KeySource::new(jwks_url)?;
-        let mut delays = STARTUP_KEY_DELAYS.iter();
-        let jwks = loop {
-            match keys.fetch().await {
-                Ok(jwks) => break jwks,
-                Err(error) => match delays.next() {
-                    Some(delay) => {
-                        eprintln!("{error}; retrying in {}s", delay.as_secs());
-                        tokio::time::sleep(*delay).await;
-                    }
-                    None => return Err(error),
-                },
-            }
-        };
+        let jwks = retry_at_startup(|| keys.fetch()).await?;
         let auth = Authenticator::new(&jwks, used)?;
 
         let pinner = Pinner::new(fetcher, kubo, store, &service.installer_base);
@@ -123,6 +124,27 @@ impl Service {
             result => result,
         }
         .map_err(ErrorResponse::from)
+    }
+}
+
+/// Runs `attempt` until it succeeds or [`STARTUP_DELAYS`] run out.
+async fn retry_at_startup<T, F, Fut>(mut attempt: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, String>>,
+{
+    let mut delays = STARTUP_DELAYS.iter();
+    loop {
+        match attempt().await {
+            Ok(value) => return Ok(value),
+            Err(error) => match delays.next() {
+                Some(delay) => {
+                    eprintln!("{error}; retrying in {}s", delay.as_secs());
+                    tokio::time::sleep(*delay).await;
+                }
+                None => return Err(error),
+            },
+        }
     }
 }
 
@@ -371,6 +393,18 @@ mod tests {
         url
     }
 
+    /// Serves only Kubo's version command, answering `version`.
+    async fn fake_kubo(version: &'static str) -> String {
+        let app = Router::new().route(
+            "/api/v0/version",
+            axum::routing::post(move || async move { format!(r#"{{"Version":"{version}"}}"#) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
+    }
+
     impl TestServer {
         /// Starts the service over HTTPS with a fresh self-signed certificate.
         async fn start(fake: FakeGitHub, kubo_api: &str, jwks: Arc<Mutex<String>>) -> Self {
@@ -513,11 +547,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_service_refuses_to_start_on_kubo_older_than_0_43() {
+        let dir = TempDir::new().unwrap();
+        let kubo = fake_kubo("0.42.0").await;
+        let config = config(
+            &dir.path().join("staging"),
+            &[
+                (
+                    "kubo_api_url: http://ipfs.dappnode:5001",
+                    &format!("kubo_api_url: {kubo}"),
+                ),
+                (
+                    "database_path: /var/lib/release-pinner/pins.sqlite",
+                    &format!(
+                        "database_path: {}",
+                        dir.path().join("pins.sqlite").display()
+                    ),
+                ),
+            ],
+        );
+        let jwks = serve_jwks(Arc::new(Mutex::new(JWKS.to_owned()))).await;
+        let Err(error) = Service::start(config, "http://127.0.0.1:9", &jwks).await else {
+            panic!("the service started on Kubo 0.42.0");
+        };
+        assert!(error.contains("Kubo 0.42.0"), "{error}");
+    }
+
+    #[tokio::test]
     async fn requests_are_authenticated_and_scoped_to_the_caller() {
         // GitHub has rotated its keys since the service loaded them.
         let jwks = Arc::new(Mutex::new(JWKS.replace("\"test-key\"", "\"old-key\"")));
-        let server =
-            TestServer::start(FakeGitHub::good(), "http://127.0.0.1:9", jwks.clone()).await;
+        let kubo = fake_kubo("0.43.1").await;
+        let server = TestServer::start(FakeGitHub::good(), &kubo, jwks.clone()).await;
         *jwks.lock().unwrap() = JWKS.to_owned();
 
         // The token names the new key, so the service reloads the keys.

@@ -4,9 +4,11 @@ The restricted pinning service, written in Rust, that verifies a release and pin
 
 It serves one endpoint, `/v1/pins` ([docs/api.md](../docs/api.md)), and nothing else.
 
+On Dappnode, install it as the Dappnode package in [`package/`](../package/), which runs it in its own container. The next section is for running it without the package.
+
 ## Run it as a plain binary
 
-Before it is packaged for Dappnode, the service runs as a single binary with one configuration file. It needs Rust to build and, at runtime, Kubo's RPC API and outbound HTTPS to GitHub.
+The service also runs as a single binary with one configuration file. It needs Rust to build and, at runtime, Kubo's RPC API and outbound HTTPS to GitHub.
 
 1. Build it on the machine that will run it, or on another Linux machine with the same CPU architecture:
 
@@ -46,7 +48,7 @@ Before it is packaged for Dappnode, the service runs as a single binary with one
    ./release-pinner-service /path/to/config.yaml
    ```
 
-   Without a path it reads `/etc/release-pinner/config.yaml`. It loads GitHub's signing keys before it listens, and exits on any configuration error. It logs one line per request to stderr and stops on Ctrl-C or SIGTERM.
+   Without a path it reads `/etc/release-pinner/config.yaml`. It checks that Kubo is version 0.43 or later and loads GitHub's signing keys before it listens, and exits on any configuration error. It logs one line per request to stderr and stops on Ctrl-C or SIGTERM.
 
 5. Check that it answers. A request without a token is refused with the API's error body:
 
