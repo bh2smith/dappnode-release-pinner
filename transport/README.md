@@ -19,7 +19,7 @@ Tailscale runs as the Dappnode Tailscale package. Its container, `DAppNodePackag
    ```jsonc
    {
      "tagOwners": { "tag:ci": ["autogroup:admin"] },
-     // The Tailscale package's container on the Dappnode.
+     // Example address: replace it with your machine's 100. address.
      "hosts": { "pinner": "100.64.0.10" },
      "grants": [
        // The default allow-all rule, narrowed to people's own devices.
@@ -60,6 +60,7 @@ Each Dappnode's Tailscale package is its own tailnet machine with its own `100.`
 2. In the [access policy](https://login.tailscale.com/admin/acls/file), give it its own name in `hosts`, and add it to the existing grant and test, so CI reaches port 8443 on both and nothing else:
 
    ```jsonc
+   // Example addresses: keep your first node's, and use the new node's 100. address.
    "hosts": { "pinner": "100.64.0.10", "pinner-prod": "100.64.0.11" },
    "grants": [
      { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
