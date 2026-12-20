@@ -18,51 +18,17 @@ on:
 permissions: {}
 
 jobs:
+  # Joins the tailnet and runs the Action in the protected ipfs-pin
+  # environment, which holds PINNER_URL, PINNER_AUDIENCE and the Tailscale
+  # secrets. It never checks out or runs repository code.
   pin:
-    runs-on: ubuntu-latest
-    # Protect this environment with required reviewers. It holds the
-    # PINNER_URL and PINNER_AUDIENCE variables.
-    environment: ipfs-pin
-    timeout-minutes: 30
+    uses: bh2smith/dappnode-release-pinner/.github/workflows/pin.yml@v1
     permissions:
       contents: read
       id-token: write
-    steps:
-      # Takes the release from the event, or looks up the exact tag on a
-      # manual run. It never checks out or runs repository code.
-      - name: Find the release
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
-          RELEASE_ID: ${{ github.event.release.id }}
-        run: |
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Not a release tag: $TAG"
-            exit 1
-          fi
-          if [ -z "$RELEASE_ID" ]; then
-            RELEASE_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .id)
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
-
-      # Joins the tailnet as an ephemeral tag:ci node. The access policy lets
-      # tag:ci reach only tcp:8443 on the pinner. See transport/README.md in
-      # the pinner's repository.
-      - name: Join the tailnet
-        uses: tailscale/github-action@v3
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tags: tag:ci
-
-      - name: Pin the release
-        uses: bh2smith/dappnode-release-pinner/action@v1
-        with:
-          release-id: ${{ steps.release.outputs.id }}
-          tag: ${{ steps.release.outputs.tag }}
-          package: example.public.dappnode.eth
-          architecture: linux/amd64
-          service-url: ${{ vars.PINNER_URL }}
-          audience: ${{ vars.PINNER_AUDIENCE }}
+    with:
+      package: example.public.dappnode.eth
+      tag: ${{ inputs.tag }} # empty on release runs, which pin the published tag
+    secrets:
+      TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+      TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}

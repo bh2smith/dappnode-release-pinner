@@ -39,7 +39,7 @@ Tailscale runs as the Dappnode Tailscale package. Its container, `DAppNodePackag
 
 3. **Turn on HTTPS names ([DNS page](https://login.tailscale.com/admin/dns)).** Enable MagicDNS, and under HTTPS Certificates, click **Enable HTTPS**.
 
-4. **Create the credential CI joins with ([OAuth clients](https://login.tailscale.com/admin/settings/oauth)).** Generate an OAuth client with write access to Auth Keys, limited to `tag:ci`. Tailscale shows the secret only once. Add its ID and secret to the consumer repository's `ipfs-pin` environment (GitHub: the repository's Settings, then Environments) as the secrets `TS_OAUTH_CLIENT_ID` and `TS_OAUTH_SECRET`. `tailscale/github-action@v3` joins each job as an ephemeral node, which the tailnet removes after the job.
+4. **Create the credential CI joins with ([OAuth clients](https://login.tailscale.com/admin/settings/oauth)).** Generate an OAuth client with write access to Auth Keys, limited to `tag:ci`. Tailscale shows the secret only once. Enter its ID and secret as `TS_OAUTH_CLIENT_ID` and `TS_OAUTH_SECRET` when [`action/setup-repository.sh`](../action/setup-repository.sh) asks for them; it stores them in the consumer repository's `ipfs-pin` environment. The [pin workflow](../.github/workflows/pin.yml) joins each job with `tailscale/github-action@v3` as an ephemeral `tag:ci` node, which the tailnet removes after the job.
 
 5. **Forward HTTPS on 8443 to the service (on the Dappnode, after [installing the pinner package](../package/README.md)):**
 
@@ -48,7 +48,7 @@ Tailscale runs as the Dappnode Tailscale package. Its container, `DAppNodePackag
      tailscale serve --bg --https=8443 http://release-pinner.public.dappnode:8080
    ```
 
-6. **Point CI at it (GitHub).** In the `ipfs-pin` environment, set the variable `PINNER_URL` to `https://<machine>.<tailnet>.ts.net:8443`.
+6. **Point CI at it (GitHub).** Give `PINNER_URL` as `https://<machine>.<tailnet>.ts.net:8443` when `action/setup-repository.sh` asks for it, or rerun the script to change it.
 
 ## Add another Dappnode to the same tailnet
 
@@ -74,7 +74,7 @@ Each Dappnode's Tailscale package is its own tailnet machine with its own `100.`
    Steps 3 and 4 above apply to the whole tailnet, so a second node needs no new DNS settings or OAuth client. Each consumer repository's `ipfs-pin` environment needs the OAuth client's two secrets.
 3. Install the [pinner package](../package/) on that node with its own configuration. Use a new `audience`, so a token meant for one node can't be used at the other.
 4. Run the `tailscale serve` command from step 5 on that node.
-5. In each consumer repository that pins to that node, set `PINNER_URL` to that node's `https://<machine>.<tailnet>.ts.net:8443` and `PINNER_AUDIENCE` to its audience.
+5. In each consumer repository that pins to that node, rerun `action/setup-repository.sh` and give `PINNER_URL` as that node's `https://<machine>.<tailnet>.ts.net:8443` and `PINNER_AUDIENCE` as its audience.
 
 To see the machine's name and address from the node itself, run `docker exec DAppNodePackage-tailscale.tailscale.dnp.dappnode.eth tailscale status --self`.
 
@@ -86,7 +86,7 @@ To see the machine's name and address from the node itself, run `docker exec DAp
 transport/check-endpoint.sh SERVICE_URL [HOST:PORT ...]
 ```
 
-To run it through Tailscale, copy it into the consumer repository and run it from a manual job in the `ipfs-pin` environment, after the "Join the tailnet" step:
+To run it through Tailscale, copy it into the consumer repository and run it from a manual job in the `ipfs-pin` environment, after a step that joins the tailnet the way the [pin workflow](../.github/workflows/pin.yml) does:
 
 ```sh
 transport/check-endpoint.sh "$PINNER_URL" <machine>:22 <machine>:80 <machine>:8080 <other-tailnet-device>:22

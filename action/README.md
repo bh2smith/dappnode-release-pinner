@@ -4,9 +4,42 @@ The GitHub Action that requests a pin for one published release. See [the design
 
 It sends exactly one pin request for the release it is given. It never resolves "latest", never rebuilds assets or runs release code, and never reads or changes the GitHub release. A failed pin fails this job only; the published release stays as it is.
 
+## Set up a package repository
+
+1. Run [`setup-repository.sh`](setup-repository.sh) with the [GitHub CLI](https://cli.github.com/) signed in as a repository admin, from a checkout of this repository:
+
+   ```sh
+   action/setup-repository.sh OWNER/NAME
+   ```
+
+   It creates the protected `ipfs-pin` environment with you as a required reviewer, and asks for the variables `PINNER_URL` and `PINNER_AUDIENCE` and the secrets `TS_OAUTH_CLIENT_ID` and `TS_OAUTH_SECRET` from [the transport setup](../transport/README.md#set-up-tailscale). Rerun it to change a value. It prints the repository ID for the service's package rule.
+
+2. Add a `pin` job that calls the [pin workflow](../.github/workflows/pin.yml). It joins the tailnet and runs this Action in the `ipfs-pin` environment:
+
+   ```yaml
+   pin:
+     needs: release # the job that publishes the release, if it is in this workflow
+     uses: bh2smith/dappnode-release-pinner/.github/workflows/pin.yml@v1
+     permissions:
+       contents: read
+       id-token: write
+     with:
+       package: example.public.dappnode.eth
+       tag: ${{ inputs.tag }} # for manual reruns; empty on tag and release runs
+     secrets:
+       TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+       TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+   ```
+
+   The job must grant `id-token: write`, and must pass both secrets by name even though they live in the environment; GitHub gives a called workflow only the secrets its caller passes. `tag` defaults to the tag the run is for, on a `release` event or a tag push. On a manual run, pass the exact tag. Other inputs are `architecture` (default `linux/amd64`) and `environment` (default `ipfs-pin`). The workflow's outputs are `cid`, `ipfs-path` and `installer-link`.
+
+3. Ask the service operator for a package rule. Its `workflow` is the file with your `pin` job, such as `.github/workflows/release.yml`, not `pin.yml`: the service checks the OIDC token's `workflow_ref`, which names the calling workflow, along with its ref, event and the `ipfs-pin` environment.
+
+[`examples/`](../examples/) has a complete release workflow.
+
 ## Usage
 
-Run it in a separate, protected job after the release is published:
+To write the job yourself, run the Action in a separate, protected job after the release is published. The job must reach the service, such as by [joining the tailnet](../transport/README.md) first:
 
 ```yaml
 pin:
