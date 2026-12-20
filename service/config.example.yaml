@@ -7,6 +7,11 @@ service:
   # This is the only required service setting.
   audience: https://pinner.example.invalid
 
+  # Optional: enable unpin and garbage collection in the local UI. Use the
+  # hex SHA-256 of a random operator token, never the token itself. See
+  # package/README.md. Without this setting the page is read-only.
+  # operator_token_sha256: '<64 hex digits>'
+
   # The defaults below are the Dappnode package's settings.
   # Where the pin API listens, over plain HTTP unless tls is set.
   # listen: 0.0.0.0:8080

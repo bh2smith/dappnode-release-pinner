@@ -5,7 +5,7 @@ This directory packages the [pinning service](../service/) as the Dappnode packa
 ## What the package runs
 
 - One container, `DAppNodePackage-release-pinner.public.dappnode.eth`. Other containers on `dncore_network` reach it as `release-pinner.public.dappnode`, on plain HTTP port 8080.
-- It reaches Kubo at `http://ipfs.dappnode:5001` and GitHub over HTTPS. It has no Docker socket, no host ports and no access to node controls. It exposes only the pin API, never Kubo's RPC API.
+- It reaches Kubo at `http://ipfs.dappnode:5001` and GitHub over HTTPS. It has no Docker socket or host ports. Port 8080 serves only the pin API. Port 8081 serves the local operator page. Never forward 8081 or Kubo's RPC API to CI.
 - It refuses to start on a Kubo older than 0.43, because older versions silently ignore import options they don't recognize. Dappnode's IPFS package ships 0.43.1.
 - The service runs as an unprivileged user and keeps its files on two volumes:
   - `config`, at `/etc/release-pinner`, holds `config.yaml`. The service can read it but not change it.
@@ -112,6 +112,26 @@ The service URL is `https://<tailscale machine>.<tailnet>.ts.net:8443`. Tailscal
 ## 5. Check it from CI
 
 Rerun a release workflow's pin job with `service-url` set to the service URL. A release that was already pinned gives the same CID again.
+
+## Manage pins
+
+Open the package's **UI** link or `http://release-pinner.public.dappnode:8081` on your trusted Dappnode network or VPN. Anyone on that network can browse the inventory. The page uses plain HTTP, so do not use it on an untrusted network.
+
+Choose **Older** to see versions below the one Dappmanager reports at `/public-packages`. This compares package names and versions, not installed CIDs. If Dappmanager is unavailable or the versions cannot be ordered, check the package yourself. Expand a CID to see the full identifier and the service's verified file digests. **Other Kubo** includes direct and recursive pins outside the service. Their names and versions come from local `dappnode_package.json` files when available and are unverified. Kubo does not supply their pin dates. They do not count against package quotas.
+
+The page starts read-only. To enable cleanup, generate a separate random token in a private terminal:
+
+```sh
+token=$(openssl rand -hex 32)
+printf 'Save this operator token: %s\n' "$token"
+printf %s "$token" | openssl dgst -sha256
+unset token
+```
+
+Save the first value in a password manager. Put only the 64 hex digits from the second line in `service.operator_token_sha256` in `config.yaml`, in quotes. Upload the file and restart the package. Keep the token out of CI. Remove the setting and restart to disable cleanup.
+
+1. Check the CID, choose **Unpin** and enter the token. This releases quota for all service records sharing the CID. It cannot recall copies on other nodes or uninstall an app. For pins already removed by hand, **Clear record** releases the quota without calling `pin rm`. The service keeps the original digests so an authorized retry can restore only the same release.
+2. To reclaim disk space, choose **Run garbage collection** and confirm separately. This runs `ipfs repo gc` across the entire node, including unrelated cached content. Blocks still referenced by other pins stay on disk, so the space recovered can be smaller than the sizes shown.
 
 ## Moving from the host binary
 

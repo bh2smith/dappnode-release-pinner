@@ -5,8 +5,9 @@ services:
       context: ../service
     image: release-pinner.public.dappnode.eth:0.1.1
     restart: unless-stopped
-    # No ports: the service is reachable only on Dappnode's network, as
-    # release-pinner.public.dappnode:8080. Tailscale forwards HTTPS to it.
+    # No published ports. Only forward Tailscale to 8080, never the UI on 8081.
+    environment:
+      DAPPNODE_PIN_UI: "1"
     volumes:
       - config:/etc/release-pinner
       - data:/var/lib/release-pinner

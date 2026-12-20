@@ -33,7 +33,9 @@ CI reaches the service over Tailscale, through an authenticated HTTPS endpoint. 
 - Tailscale: an ephemeral runner identity with a grant limited to the service port. No subnet routes or other peers.
 - WireGuard is deferred. Dappnode's WireGuard package gives every peer the whole Dappnode network, so it can't carry CI. A dedicated gateway (a temporary peer per job with a single host route, the destination and port enforced at its firewall, forwarding disabled, and the peer revoked after the job) is kept on a branch until an operator needs it.
 
-The service exposes only pin requests and scoped status reads. The raw IPFS admin API, Docker socket, node administration and install controls stay out of reach. It accepts no arbitrary URLs, commands, unpin requests or file uploads.
+The CI listener exposes only pin requests and scoped status reads. The raw IPFS admin API, Docker socket, node administration and install controls stay out of reach. It accepts no arbitrary URLs, commands, unpin requests or file uploads.
+
+The Dappnode package serves the [pin inventory](../package/README.md#manage-pins) on a separate internal listener. Only a dedicated operator token permits unpinning and repository garbage collection. Neither operation runs automatically. Removing a pin frees its quota but preserves its release identity and digests for retries.
 
 ## The service verifies before it pins
 
