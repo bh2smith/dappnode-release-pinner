@@ -19,7 +19,8 @@ echo "Setting up $repo, environment $env, with $(jq -r .login <<<"$me") as a req
 
 # Adds you to the environment's reviewers and keeps its other reviewers,
 # wait timer and deployment branch policy, because this API replaces them.
-current=$(gh api "repos/$repo/environments/$env" 2>/dev/null || echo '{}')
+# gh prints the 404 body on stdout, so replace it rather than append to it.
+current=$(gh api "repos/$repo/environments/$env" 2>/dev/null) || current='{}'
 jq --argjson me "$my_id" '{
   wait_timer: ((.protection_rules // []) | map(select(.type == "wait_timer"))[0].wait_timer // 0),
   prevent_self_review: ((.protection_rules // []) | map(select(.type == "required_reviewers"))[0].prevent_self_review // false),
