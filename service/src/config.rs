@@ -31,6 +31,8 @@ pub struct Config {
 pub struct ServiceConfig {
     /// The address the pin API listens on, such as `0.0.0.0:8443`.
     pub listen: SocketAddr,
+    /// Without a token digest the Dappnode UI is read-only.
+    pub operator_token_sha256: Option<String>,
     /// The certificate the pin API serves HTTPS with. Without it the service
     /// speaks plain HTTP, for use behind a TLS proxy.
     pub tls: Option<TlsConfig>,
@@ -54,6 +56,7 @@ impl Default for ServiceConfig {
     fn default() -> Self {
         Self {
             listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            operator_token_sha256: None,
             tls: None,
             // Required: an empty audience fails validation.
             audience: String::new(),
@@ -247,6 +250,11 @@ impl ServiceConfig {
     fn validate(&self) -> Result<(), String> {
         if self.audience.trim().is_empty() {
             return Err("audience is required; use the Action's audience input".into());
+        }
+        if let Some(hash) = &self.operator_token_sha256
+            && (hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("operator_token_sha256 must be a SHA-256 digest in hex".into());
         }
         if !(self.installer_base.starts_with("http://")
             || self.installer_base.starts_with("https://"))

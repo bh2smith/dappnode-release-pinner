@@ -89,12 +89,12 @@ struct Asset {
 }
 
 #[derive(Deserialize)]
-struct Manifest {
-    name: String,
-    version: String,
+pub(crate) struct Manifest {
+    pub name: String,
+    pub version: String,
     /// Dappnode treats a manifest without this field as `linux/amd64` only.
     #[serde(default = "default_architectures")]
-    architectures: Vec<String>,
+    pub architectures: Vec<String>,
 }
 
 fn default_architectures() -> Vec<String> {

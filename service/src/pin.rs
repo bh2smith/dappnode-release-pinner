@@ -8,9 +8,9 @@
 //! after a failed import the service first checks whether Kubo pinned the
 //! expected CID anyway, because a lost or late answer can hide a success.
 //!
-//! The service only adds and pins. It never unpins, collects garbage or
-//! touches pins it did not make, so at capacity it refuses new pins and
-//! leaves existing ones for the operator.
+//! Only the separate operator listener can remove pins or collect garbage.
+
+pub(crate) mod inventory;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -131,6 +131,8 @@ struct LsLink {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct PinLs {
+    // Kubo returns {} for an empty pin type.
+    #[serde(default)]
     keys: BTreeMap<String, PinLsKey>,
 }
 
@@ -394,6 +396,8 @@ pub struct Pinner {
     store: Store,
     installer_base: String,
     locks: Locks,
+    // CI imports can overlap each other, but never an operator mutation.
+    maintenance: tokio::sync::RwLock<()>,
 }
 
 impl Pinner {
@@ -404,6 +408,7 @@ impl Pinner {
             store,
             installer_base: installer_base.to_owned(),
             locks: Locks::default(),
+            maintenance: Default::default(),
         }
     }
 
@@ -430,6 +435,7 @@ impl Pinner {
                 request.architecture.clone(),
             ))
             .await;
+        let _guard = self.maintenance.read().await;
         let existing = with_retries(|| async {
             self.store
                 .get(
@@ -560,14 +566,14 @@ pub async fn pin(
         files: release.files.clone(),
     };
     // Refuse a changed release before it adds a pin no record will own.
-    if let Some(existing) = store
-        .get(
-            repository_id,
-            &release.package,
-            &release.tag,
-            &release.architecture,
-        )
-        .map_err(record_error)?
+    if let Some(existing) = select(
+        &store.connection.lock().unwrap(),
+        repository_id,
+        &release.package,
+        &release.tag,
+        &release.architecture,
+    )
+    .map_err(record_error)?
     {
         existing.same_release(&record(existing.cid.clone()))?;
     }
@@ -670,6 +676,9 @@ impl Store {
                     pinned_at INTEGER NOT NULL,
                     PRIMARY KEY (repository_id, package, tag, architecture)
                 ) STRICT;
+                CREATE TABLE IF NOT EXISTS removed (cid TEXT PRIMARY KEY) STRICT;
+                CREATE VIEW IF NOT EXISTS active_pins AS
+                    SELECT * FROM pins WHERE cid NOT IN (SELECT cid FROM removed);
                 CREATE TABLE IF NOT EXISTS repositories (
                     name TEXT PRIMARY KEY NOT NULL,
                     repository_id INTEGER NOT NULL
@@ -711,7 +720,19 @@ impl Store {
         architecture: &str,
     ) -> Result<Option<PinRecord>, String> {
         let connection = self.connection.lock().unwrap();
-        select(&connection, repository_id, package, tag, architecture)
+        let record = select(&connection, repository_id, package, tag, architecture)?;
+        if let Some(pin) = &record
+            && connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM removed WHERE cid = ?1)",
+                    [&pin.cid],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(|e| e.to_string())?
+        {
+            return Ok(None);
+        }
+        Ok(record)
     }
 
     /// The total size of every pinned release of `package`.
@@ -719,7 +740,7 @@ impl Store {
         let connection = self.connection.lock().unwrap();
         connection
             .query_row(
-                "SELECT COALESCE(SUM(total_bytes), 0) FROM pins WHERE package = ?1",
+                "SELECT COALESCE(SUM(total_bytes), 0) FROM active_pins WHERE package = ?1",
                 [package],
                 |row| row.get::<_, i64>(0),
             )
@@ -743,8 +764,14 @@ impl Store {
             &record.architecture,
         )
         .map_err(record_error)?;
+        // Keep the original digests even after an unpin. A rerun may restore
+        // the exact same release, never replace it under the same tag.
+        transaction
+            .execute("DELETE FROM removed WHERE cid = ?1", [&record.cid])
+            .map_err(failed)?;
         if let Some(existing) = existing {
-            return existing.same_release(record);
+            existing.same_release(record)?;
+            return transaction.commit().map_err(failed);
         }
         let pinned_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -2,7 +2,7 @@
 
 The restricted pinning service, written in Rust, that verifies a release and pins it to the local IPFS node. See [the design](../docs/design.md).
 
-It serves one endpoint, `/v1/pins` ([docs/api.md](../docs/api.md)), and nothing else.
+The CI listener serves only `/v1/pins` ([docs/api.md](../docs/api.md)). The Dappnode package also enables a separate [local operator page](../package/README.md#manage-pins) on port 8081. Leave `DAPPNODE_PIN_UI` unset on a host binary.
 
 On Dappnode, install it as the Dappnode package in [`package/`](../package/), which runs it in its own container. The next section is for running it without the package.
 

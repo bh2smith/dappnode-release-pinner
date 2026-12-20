@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pins · Release Pinner</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; font:14px/1.5 system-ui,sans-serif; color:#18283d; background:#f5f7fb }
+main,header div { width:min(1170px,92%); margin:auto }
+header { background:#14253c; color:white }
+header div,.line,nav,footer { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+header div { height:64px; font-size:17px; font-weight:650 }
+header span { margin-left:auto; color:#d4dfed; font-size:13px; font-weight:450 }
+main { padding:32px 0 60px }
+h1,h2,p { margin:0 }
+h1 { font-size:30px; letter-spacing:-1px }
+h2 { font-size:18px; letter-spacing:-.4px }
+small,.muted,td span { display:block; font-size:13px; color:#596b82 }
+button,input,select { font:inherit; color:inherit; border:1px solid #cbd5e2; border-radius:7px; background:white; padding:8px 13px; max-width:100% }
+button,select,summary { cursor:pointer }
+button { font-weight:550 }
+button:hover,summary:hover,select:hover { color:#244dcb; background:#eff4ff }
+button:disabled { opacity:.55; cursor:wait }
+:focus-visible { outline:3px solid #6599ff; outline-offset:2px }
+.line,footer { justify-content:space-between }
+section { margin-top:26px }
+#quotas { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr)); gap:14px; margin-top:12px }
+article,.panel,dialog { border:1px solid #dae1ec; background:white; border-radius:12px; box-shadow:0 2px 3px #1f395106; overflow-wrap:anywhere }
+article { padding:16px 20px }
+progress { width:100%; height:8px; border:0; border-radius:5px; overflow:hidden; margin:15px 0 6px; background:#e9eef6; accent-color:#4065dc }
+progress::-webkit-progress-bar { background:#e9eef6 }
+progress::-webkit-progress-value { background:#4065dc; border-radius:5px }
+progress.full::-webkit-progress-value { background:#c65320 }
+nav { margin:28px 0 14px; gap:10px }
+nav input { width:280px; margin-left:auto }
+.panel { overflow:hidden }
+table { width:100%; border-collapse:collapse; text-align:left; font-variant-numeric:tabular-nums }
+th,td { padding:16px 18px; border-bottom:1px solid #e4e9f0 }
+th { background:#f9fbfd; padding-block:12px; font-size:12px; font-weight:600; color:#52657c }
+td:first-child { width:29% }
+td:last-child { text-align:right }
+td button { color:#ad302a; font-size:13px; padding:6px 11px; white-space:nowrap }
+table:has(details[open]) :is(td,th) { padding-inline:12px; vertical-align:top }
+table:has(details[open]) td:first-child { width:23% }
+td button:hover { background:#fff2f1; color:#90261f; border-color:#e4bdb9 }
+td span { margin-top:3px }
+strong { font-weight:620 }
+.badge { font-size:12px; font-weight:600; display:inline-block; padding:3px 9px; border-radius:6px; background:#edf1f7; color:#465971 }
+.older { color:#91480a; background:#fff0d6 }
+.installed { color:#09664e; background:#dff6ed }
+summary { color:#2853bc; font-size:13px }
+code { display:block; font-size:12px; overflow-wrap:anywhere; white-space:normal }
+details[open] { max-width:310px }
+details[open] code { margin:5px 0 12px }
+footer { padding:15px 18px; color:#54667b; font-size:13px }
+#notice:not(:empty),#warning:not(:empty),#access:not(:empty) { margin-top:16px; padding:12px 16px; background:#e8eefc; border-radius:8px; overflow-wrap:anywhere }
+#warning:not(:empty) { background:#fff0d6 }
+#empty { text-align:center; padding:45px 10px; color:#52657c }
+dialog { width:min(460px,94%); padding:26px; color:inherit }
+dialog::backdrop { background:#14253c80 }
+dialog p,dialog code,dialog label { display:block; margin:14px 0 }
+dialog input { margin-top:6px; width:100% }
+dialog .line { justify-content:flex-end; margin-top:20px }
+#confirm { background:#b43029; color:white; border-color:#b43029 }
+#error { color:#a52a22 }
+@media(max-width:1000px) {
+  nav h2 { width:100% } nav input { margin:0; flex:auto }
+  thead { display:none } table,tbody,td { display:block } tr { display:grid; grid-template-columns:1fr 1fr; border-bottom:1px solid #dae1ec; padding:12px }
+  td,td:first-child,table:has(details[open]) td:first-child { width:auto; min-width:0; border:none; padding:6px }
+  td:first-child,td:nth-child(5) { grid-column:1/-1 }
+  td:last-child { grid-column:2; grid-row:4; align-self:end }
+  td:nth-child(5) { grid-column:1; grid-row:4 }
+  td:nth-child(4)::before { content:'Pinned '; color:#596b82 }
+  main { padding-top:18px } header span { font-size:12px }
+}
+</style>
+<header><div><svg width="30" height="34" viewBox="0 0 30 34" fill="none" aria-hidden="true"><path d="M15 2 28 9v16l-13 7L2 25V9z" stroke="#7ad9ef" stroke-width="2"/><path d="m2 9 13 8 13-8M15 17v15" stroke="#7ad9ef" stroke-width="2"/><circle cx="15" cy="17" r="4" fill="white"/></svg>Release Pinner<span>Dappnode · Local network</span></div></header>
+<main>
+  <div class="line"><h1>Pin management</h1><button id="refresh">↻ &nbsp;Refresh</button></div>
+  <p id="notice" role="status">Reading pins from Kubo…</p>
+  <p id="warning"></p>
+  <div id="access"></div>
+  <div id="content" hidden>
+    <section><h2>Package quotas</h2><small>Only releases pinned by this service count toward each limit.</small><div id="quotas"></div></section>
+    <nav aria-label="Pin filters">
+      <h2 id="count">Pins</h2>
+      <input type="search" id="search" placeholder="Search package, version or CID" aria-label="Search pins">
+      <select id="source" aria-label="Source"><option value="">All sources</option><option>Release Pinner</option><option>Other Kubo</option></select>
+      <select id="status" aria-label="Version status"><option value="">All versions</option><option>Older</option><option>Installed</option><option>Newer</option><option>Not installed</option><option>Unknown</option></select>
+    </nav>
+    <div class="panel">
+      <table><thead><tr><th>Package / source</th><th>Version / architecture</th><th>On this node</th><th>Pinned</th><th>CID / files</th><th>Size</th><th></th></tr></thead><tbody></tbody></table>
+      <p id="empty" hidden></p>
+      <footer><span>Unpinning releases quota. Garbage collection frees disk space.</span><button id="gc">Run garbage collection</button></footer>
+    </div>
+  </div>
+</main>
+<dialog aria-labelledby="title">
+  <form>
+    <h2 id="title"></h2><p id="target"></p><code id="cid"></code><p id="explain"></p>
+    <label>Operator token<input id="token" type="password" required autocomplete="off"></label>
+    <p id="error" role="alert"></p>
+    <div class="line"><button type="button" id="cancel">Cancel</button><button id="confirm"></button></div>
+  </form>
+</dialog>
+<script src="/pins.js"></script>
+</html>

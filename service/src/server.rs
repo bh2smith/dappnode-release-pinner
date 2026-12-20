@@ -1,6 +1,7 @@
 //! The pin API over HTTP or HTTPS (Task 6): `POST /v1/pins` and the scoped
-//! `GET /v1/pins` status read, as `docs/api.md` describes. Nothing else is
-//! served.
+//! `GET /v1/pins` status read. The package serves its UI separately.
+
+mod operator;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -258,9 +259,20 @@ pub async fn run(config: Config) -> Result<(), String> {
             "no tls is configured; put a TLS proxy in front, since the Action only uses HTTPS"
         );
     }
-    serve(service, listener, handle)
-        .await
-        .map_err(|e| e.to_string())
+    let api = serve(service.clone(), listener, handle);
+    if std::env::var("DAPPNODE_PIN_UI").as_deref() == Ok("1") {
+        let ui = tokio::net::TcpListener::bind("0.0.0.0:8081")
+            .await
+            .map_err(|e| format!("cannot listen on the operator port: {e}"))?;
+        eprintln!("serving the local operator page on port 8081");
+        tokio::select! {
+            result = api => result,
+            result = axum::serve(ui, operator::router(service)) => result,
+        }
+    } else {
+        api.await
+    }
+    .map_err(|e| e.to_string())
 }
 
 async fn shutdown_on_signal(handle: Handle<SocketAddr>) {
@@ -532,6 +544,142 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_operator_can_remove_managed_and_other_roots() {
+        use sha2::{Digest, Sha256};
+        let daemon = Daemon::start("legacy-cid-v0", None);
+        let dir = TempDir::new().unwrap();
+        let mut config = config(dir.path(), &[]);
+        config.service.database_path = dir.path().join("pins.sqlite");
+        config.service.kubo_api_url = daemon.api.clone();
+        config.service.operator_token_sha256 = Some(hex::encode(Sha256::digest("operator")));
+        let service = Service::start(
+            config,
+            &FakeGitHub::good().serve().await,
+            &serve_jwks(Arc::new(Mutex::new(JWKS.into()))).await,
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = operator::router(service.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let host = "release-pinner.public.dappnode:8081";
+        let list = async || {
+            client
+                .get(format!("{url}/inventory"))
+                .header(header::HOST, host)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        };
+        let post = |path: &str| {
+            client
+                .post(format!("{url}/{path}"))
+                .header(header::HOST, host)
+        };
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 403);
+        assert_eq!(post("gc").send().await.unwrap().status(), 401);
+
+        // A pin made outside this database is identified by its manifest.
+        let other = TestServer::start(
+            FakeGitHub::good(),
+            &daemon.api,
+            Arc::new(Mutex::new(JWKS.into())),
+        )
+        .await;
+        let pin = other
+            .pin()
+            .send()
+            .await
+            .unwrap()
+            .json::<PinResponse>()
+            .await
+            .unwrap();
+        let removal = json!({"cid":pin.cid, "missing":false});
+        let inventory = list().await;
+        let manual = inventory["pins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["cid"] == pin.cid)
+            .unwrap();
+        assert_eq!(manual["package"], PACKAGE);
+        assert_eq!(manual["version"], "0.6.1");
+        assert!(manual["bytes"].as_u64().unwrap() > 0);
+        assert!(manual["files"].is_null());
+        assert_eq!(inventory["quotas"][0]["used"], 0);
+        assert_eq!(
+            post("unpin")
+                .bearer_auth(token())
+                .json(&removal)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(
+            daemon.recursive_pins().await,
+            std::slice::from_ref(&pin.cid)
+        );
+        let remove = async || {
+            post("unpin")
+                .bearer_auth("operator")
+                .json(&removal)
+                .send()
+                .await
+                .unwrap()
+        };
+        assert_eq!(remove().await.status(), 200);
+        assert!(daemon.recursive_pins().await.is_empty());
+
+        let rule = service.config.package(PACKAGE).unwrap();
+        let restore = async || {
+            service
+                .pinner
+                .request(REPOSITORY_ID, rule, &request())
+                .await
+                .unwrap()
+        };
+        assert_eq!(restore().await, pin);
+        let inventory = list().await;
+        let managed = &inventory["pins"][0];
+        assert_eq!(managed["cid"], pin.cid);
+        assert_eq!(managed["files"][0]["sha256"].as_str().unwrap().len(), 64);
+        assert!(managed["pinned_at"].is_number());
+        assert_eq!(inventory["quotas"][0]["used"], managed["bytes"]);
+        let stale = post("unpin")
+            .bearer_auth("operator")
+            .json(&json!({"cid":pin.cid,"missing":true}));
+        assert!(!stale.send().await.unwrap().status().is_success());
+        assert_eq!(remove().await.status(), 200);
+        assert!(daemon.recursive_pins().await.is_empty());
+        let store = service.pinner.store();
+        assert!(
+            store
+                .get(REPOSITORY_ID, PACKAGE, "v0.6.1", "linux/amd64")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.package_bytes(PACKAGE).unwrap(), 0);
+        assert_eq!(
+            post("gc")
+                .bearer_auth("operator")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(restore().await, pin);
+        assert!(store.package_bytes(PACKAGE).unwrap() > 0);
+    }
+
+    #[tokio::test]
     async fn a_lost_response_and_concurrent_retries_give_one_pin_and_one_record() {
         let daemon = Daemon::start("unixfs-v1-2025", None);
         let mut fake = FakeGitHub::good();
@@ -734,7 +882,24 @@ mod tests {
 
         // Nothing else is served.
         let base = server.url.trim_end_matches(PINS_PATH);
-        for path in ["/", "/api/v0/pin/ls", "/v1/pins/x"] {
+        for path in [
+            "/",
+            "/api/v0/pin/ls",
+            "/v1/pins/x",
+            "/inventory",
+            "/unpin",
+            "/gc",
+        ] {
+            assert_eq!(
+                server
+                    .client
+                    .get(format!("{base}{path}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                404
+            );
             let response = server
                 .client
                 .post(format!("{base}{path}"))
